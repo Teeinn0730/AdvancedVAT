@@ -1,0 +1,32 @@
+#pragma kernel Main
+#pragma multi_compile_local _AVAT_FLUID _AVAT_RIGID _AVAT_SOFT _AVAT_BONE
+#include "../../AdvancedVAT/Shaders/AdvancedVATDeclare.hlsl"
+AVAT_TEXTURES
+AVAT_PROPERTIES
+#include "../../AdvancedVAT/Shaders/AdvancedVAT.hlsl"
+
+StructuredBuffer<float3> _Positions;
+StructuredBuffer<float3> _Normals;
+StructuredBuffer<float2> _Coord;
+StructuredBuffer<float2> _PivotXY;
+StructuredBuffer<float2> _PivotZ;
+StructuredBuffer<float2> _WeightZW;
+RWStructuredBuffer<float3> _OutPositions;
+RWStructuredBuffer<float3> _OutNormals;
+uint _Count;
+
+[numthreads(64, 1, 1)]
+void Main(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + id.y * 64 * 1024;
+    if (i >= _Count)
+        return;
+    float3 p = _Positions[i], n = _Normals[i];
+#if defined(_AVAT_BONE)
+    AvatDecodeBones(p, n, float4(_Coord[i], _PivotXY[i]), float4(_PivotZ[i], _WeightZW[i]), AvatCurrentFrame(0));
+#else
+    AvatDecode(p, n, _Coord[i], _PivotXY[i], _PivotZ[i], AvatCurrentFrame(0));
+#endif
+    _OutPositions[i] = p;
+    _OutNormals[i] = n;
+}

@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "advanced_vat"
+version = "0.10.1"
+name = "Advanced VAT"
+tagline = "Particle system and vertex animation textures for game engines"
+maintainer = "AdvancedVAT"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Animation", "Geometry Nodes", "Game Engine"]
+
+[permissions]
+files = "Write VAT textures, meshes and JSON to the folder you choose"
