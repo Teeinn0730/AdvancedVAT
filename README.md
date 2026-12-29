@@ -17,8 +17,8 @@
 
 ## 安裝
 
-- **Blender 4.2 以上**（在 4.3.2 測試）：`Edit > Preferences > Get Extensions > 右上角 ∨ > Install from Disk`，選從 [Releases](../../releases/latest) 下載的 `advanced_vat-0.10.1.zip`。面板在 3D 視窗側欄（N）的 **Advanced VAT**。
-- **Unity URP**（在 2022.3.38、6000.0.42 與 6000.6.3 測試）：把 `unity/AdvancedVAT` 資料夾複製到專案的 `Assets`（Releases 也有打包好的 `AdvancedVAT-Unity-0.10.1.zip`，解壓縮後放進去即可）。
+- **Blender 4.2 以上**（在 4.3.2 測試）：`Edit > Preferences > Get Extensions > 右上角 ∨ > Install from Disk`，選從 [Releases](../../releases/latest) 下載的 `AdvancedVAT-Blender-0.11.1.zip`。面板在 3D 視窗側欄（N）的 **Advanced VAT**。
+- **Unity URP**（在 2022.3.38、6000.0.42 與 6000.6.3 測試）：把 `unity/AdvancedVAT` 資料夾複製到專案的 `Assets`（Releases 也有打包好的 `AdvancedVAT-Unity-0.11.1.zip`，解壓縮後放進去即可）。
 
 ## 快速上手
 
@@ -46,6 +46,7 @@
 | Size／Speed／Color over Lifetime | 曲線與色帶，橫軸是生命的 0 到 1 |
 | Noise | 捲曲亂流。Strength 是加速度，配合一點 Drag 比較好控制 |
 | Collision | 把障礙物放進一個 Collection 再指定。反彈、摩擦、碰到就消失 |
+| Dissolve | 讓水破洞、斷成水滴再消失，見下方[溶解](#溶解) |
 | Render | Points（快速預覽）、Mesh（每顆一個物件）、Liquid Surface（包成一整塊液體） |
 
 亂流與碰撞：
@@ -85,11 +86,39 @@ Cone、Sphere、Hemisphere 有這些設定，名稱和作用比照 Unity：
 | Lifetime | 到 10 秒 | 活得越久，同時存在的粒子越多 |
 | Noise Octaves | 到 4 | 變慢，但不至於卡死 |
 | Smooth Iterations | 到 20 | 幾乎不影響速度 |
-| Curvature Smooth、Curvature Size | 到 1、0.1 到 2 | 開啟後每幀多花約 3 到 5 倍時間，網格越細差越多；設 0 就不花時間 |
+| Curvature Smooth、Curvature Size | 到 1、0.1 到 2 | 開啟後每幀多花約 3 到 5 倍時間，網格越細差越多；預設 0，不花時間 |
 
 其他參數（重力、阻力、速度、形狀等）不太影響效能，範圍只是方便拖曳。打字輸入很小的 Voxel 前請先存檔，並一次減一點。
 
 **參數會相乘**：預設噴泉單獨拉一個參數到底，通常仍在 1 秒內；但把數量、壽命、大小、Surface Radius 都拉到最大，同時 Voxel 拉到最小，負擔會非常大，這時由下面的攔截保護。
+
+### 溶解
+
+| Blender 調整 Strength（先 Drops，後 Holes） | Unity 播放 |
+|---|---|
+| <img src="docs/dissolve.gif" alt="Blender 溶解"> | <img src="docs/unity_dissolve.gif" alt="Unity 播放溶解"> |
+
+在粒子包成液體**之前**，用 3D Voronoi 圖案縮小粒子。水會真的斷開，斷口再由融合與平滑收圓。
+
+```
+遮罩     = smoothstep(Edge - Softness, Edge + Softness, saturate(Voronoi + Strength))
+粒子大小 = 原本大小 × 遮罩
+```
+
+| 參數 | 作用 |
+|---|---|
+| **Strength** | **1 完全不溶解，-1 完全消失**。打關鍵影格從 1 到 -1 就是一次完整的溶解 |
+| By Age | 讓粒子隨年齡溶解。Strength 設 1、By Age 設 1 時，水離開噴口越久越破碎 |
+| Pattern | **Drops** 縮成一塊塊再消失；**Holes** 開出圓洞，剩下網狀再撕裂 |
+| Follow | **Water** 圖案跟著水流動；**Fixed** 圖案固定在空間中，水從中穿過 |
+| Pattern Size | 圖案的大小，單位是公尺。水比較小時要跟著調小，否則會整塊一起消失 |
+| Distortion | 打亂圖案，避免看出規則的格子 |
+| Edge / Softness | 溶解的門檻與柔和度。Softness 0 是硬邊，粒子直接消失；越大越是逐漸變細 |
+
+- 調整這些參數不需要重新模擬。烘焙時會把溶解一起存進 VAT，Unity 不需要額外設定，但之後無法在 Unity 調整。
+- 柔邊是「逐漸變細」，不是半透明。最小的破洞約等於粒子大小，想要更細就用更小、更多的粒子。
+- 粒子速度差異大或亂流很強時，跟著水的圖案會逐漸散開；想要整齊的大塊就調大 Pattern Size。
+- 只適用這套粒子系統，不適用 Mantaflow。
 
 ### 液體平滑
 
@@ -102,7 +131,7 @@ Cone、Sphere、Hemisphere 有這些設定，名稱和作用比照 Unity：
 | 參數 | 作用 |
 |---|---|
 | **Smooth Iterations** | 平均整個表面，和 0.6.3 以前相同。越高越平滑，也越細瘦 |
-| **Curvature Smooth** | 只處理尖端。0 是關閉，1 最強，預設 1 |
+| **Curvature Smooth** | 只處理尖端。0 是關閉（預設），1 最強。很吃效能，建議調整時關閉，烘焙前再開 |
 | **Curvature Size** | 多薄才算尖端，單位是 Voxel，預設 0.4。調高會收得更乾淨，但斷開的細長水柱也會跟著縮短；調低則保留較多水柱 |
 
 水柱斷開時會留下細針。Curvature Smooth 會量每一點的厚度，太薄的地方就縮回水面，過渡範圍也跟著平滑，其他地方不動。兩端都連著水的細柱收不回去，所以不會被弄斷。整塊都很薄的小碎片會變成等量的圓水滴；整片都很薄的大塊水絲則保留原樣，以免整片消失。面數和點的連接完全不變。
@@ -142,7 +171,7 @@ Cone、Sphere、Hemisphere 有這些設定，名稱和作用比照 Unity：
 
 - **危險時不會計算液體**，先改用點顯示，數值不會被更改。烘焙也會先擋下並說明原因。
 - 確定要算就按 **Compute Anyway**（請先存檔）。這只同意目前的負擔，之後調得更重會再次攔截。按 **Protect Again** 可收回。
-- 上表是有開 Curvature Smooth 的時間；設為 0 時約為五分之一。
+- 上表是有開 Curvature Smooth 的時間；預設關閉時約為五分之一。
 - 估算以粒子不重疊為準，擠在一起的液體實際會輕很多。秒數和記憶體來自開發時的電腦，僅供參考，也不含畫面繪製的時間。
 - 只保護這套粒子系統的 Liquid Surface。Mesh 模式、Mantaflow 不在保護範圍。
 
@@ -285,7 +314,7 @@ Mode 選 **Bone**。和 Soft 一樣適合點數固定的變形動畫，但貼圖
 ## 測試
 
 ```
-blender -b --factory-startup -P tests/test_bake.py -- <輸出資料夾> [particles|mantaflow|rigid|soft|bones|armature|errors|emission|shapes|motion|collision|emitter_vat|emitter_speed|sliders|guard|old_file ...]
+blender -b --factory-startup -P tests/test_bake.py -- <輸出資料夾> [particles|mantaflow|rigid|soft|bones|armature|errors|emission|shapes|motion|collision|emitter_vat|emitter_speed|sliders|guard|dissolve|old_file ...]
 ```
 
 `tests/unity/Editor/AvatTest.cs` 會在 Unity 用 GPU 解碼，並與 Blender 原始模擬逐頂點比對，用法寫在檔案開頭。

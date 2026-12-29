@@ -25,7 +25,7 @@ advanced_vat.register()
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = os.path.abspath(args[0]) if args else tempfile.mkdtemp()
 NAMES = args[1:] or ["particles", "particles_png", "particles_exr32", "particles_unreal", "particles_half", "particles_limit", "packing", "slivers", "mantaflow", "rigid", "soft", "bones", "armature", "errors", "emission", "shapes", "motion", "collision",
-                     "emitter_vat", "emitter_speed", "sliders", "guard", "gizmo", "look", "playback", "smooth", "names", "old_file"]
+                     "emitter_vat", "emitter_speed", "sliders", "guard", "gizmo", "look", "playback", "smooth", "dissolve", "names", "old_file"]
 failures = []
 
 
@@ -131,7 +131,8 @@ def preview_shading(obj):
     return float(((corner.reshape(-1, 3, 3) * face.reshape(-1, 1, 3)).sum(axis=2) < 0).mean())
 
 
-def check_fluid(name, target, outcome, tolerance):
+def check_fluid(name, target, outcome, tolerance, preview_tolerance=0.0):
+    """preview_tolerance, in metres: the preview welds its corners, which can swallow the tiniest droplets."""
     info = outcome["info"]
     scene = bpy.context.scene
     decoded = list(decode_fluid(outcome))
@@ -179,7 +180,7 @@ def check_fluid(name, target, outcome, tolerance):
     check(f"{name}: normals", worst_n < (0.047 if info.get("packedNormal") and info["packedNormal"][0] < 100 else 0.02), f"max error {worst_n:.4f}")
     check(f"{name}: unused triangles collapse", stale == 0, f"{stale} stale")
     check(f"{name}: preview is shaded by its own faces", max(shading) < 0.02, f"{max(shading):.3f} of the corners face away")
-    check(f"{name}: preview matches", preview_worst <= extent * tolerance * 1.5, f"bounds error {preview_worst:.6f}")
+    check(f"{name}: preview matches", preview_worst <= max(extent * tolerance * 1.5, preview_tolerance), f"bounds error {preview_worst:.6f}")
 
 
 def particle_surface():
@@ -837,7 +838,7 @@ def test_emitter_vat():
         check("points are refused with advice", False)
     except bake.BakeError as ex:
         check("points are refused with advice", "Render As" in str(ex), str(ex))
-    emitter.set_inputs(obj, **{"Render As": 2})
+    emitter.set_inputs(obj, **{"Render As": 2, "Curvature Smooth": 1.0})
     check("operator: set up VAT", bpy.ops.advanced_vat.particles_to_vat() == {'FINISHED'} and scene.advanced_vat.asset_name == obj.name)
     scene.frame_set(15)  # baking has to start over wherever the timeline is
     check_fluid("EmitterFluid", obj, run("EmitterFluid", precision='EXR16', engine='UNITY'), 1 / 3500)
@@ -918,6 +919,8 @@ def test_guard():
     bpy.context.view_layer.update()
     check("dangerous: points, at once", shown(obj) == "points" and time.perf_counter() - t < 1 and emitter.is_blocked(obj), f"{time.perf_counter() - t:.2f} s")
     check("dangerous: level", emitter.level(emitter.liquid_cost(obj)) == "Dangerous", f"{emitter.liquid_cost(obj) / 1e6:.0f} M faces")
+    check("curvature is off by default", emitter.value(obj, "Curvature Smooth") == 0.0)
+    emitter.set_inputs(obj, **{"Curvature Smooth": 1.0})
     slow = emitter.seconds(obj, 1e6)
     emitter.set_inputs(obj, **{"Curvature Smooth": 0.0})
     check("estimate: curvature takes longer", slow > emitter.seconds(obj, 1e6) > 0)
@@ -1393,6 +1396,87 @@ def test_smooth():
         check(f"{label}: finite", bool(np.isfinite(full[2]).all()))
 
 
+def test_dissolve():
+    """The pattern takes particles away before they are wrapped."""
+    from advanced_vat import playback
+
+    def left(**values):
+        emitter.set_inputs(obj, **values)
+        bpy.context.view_layer.update()
+        c = cloud(obj)
+        return dict(zip(c["id"].tolist(), c["size"].tolist())) if len(c["id"]) else {}
+
+    def liquid():
+        bpy.context.view_layer.update()
+        geo = sampler.sample_geometry(bpy.context, [obj], True)
+        if geo is None or not len(geo["tris"]):
+            return 0.0
+        a, b, c = geo["points"][geo["tris"]].transpose(1, 0, 2)
+        return float(np.einsum("ij,ij->", a, np.cross(b, c)) / 6)
+
+    scene, obj = new_emitter(60, **{"Rate": 1000.0, "Speed Min": 3.0})
+    for frame in range(1, 41):
+        scene.frame_set(frame)
+    whole = left()
+    for pattern in (0, 1):
+        for follow in (0, 1):
+            label = f"dissolve {emitter.PATTERNS[pattern][1]}, {emitter.FOLLOWS[follow][1]}"
+            values = {"Use Dissolve": True, "Dissolve Pattern": pattern, "Dissolve Follow": follow, "Dissolve by Age": 0.0}
+            ends = True
+            for edge, soft in ((0.5, 0.2), (0.0, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.3, 0.0)):
+                values.update({"Dissolve Edge": edge, "Dissolve Softness": soft})
+                ends &= left(**values, **{"Dissolve Strength": 1.0}) == whole and not left(**{"Dissolve Strength": -1.0})
+            check(f"{label}: 1 keeps all, -1 nothing", ends)
+            values.update({"Dissolve Edge": 0.5, "Dissolve Softness": 0.2})
+            steps = [left(**values, **{"Dissolve Strength": float(s)}) for s in np.linspace(-1, 1, 21)]
+            check(f"{label}: only grows with strength", all(k in b and b[k] >= v - 1e-6 for a, b in zip(steps, steps[1:]) for k, v in a.items()))
+            total = np.array([sum(s.values()) for s in steps]) / sum(whole.values())
+            check(f"{label}: gradual", np.diff(total).max() < 0.25 and 0.25 < total[10] < 0.75, f"half way {total[10]:.0%} left")
+    hard = left(**{"Dissolve Follow": 0, "Dissolve Pattern": 0, "Dissolve Strength": 0.0, "Dissolve Softness": 0.0})
+    partly = sum(abs(v - whole[k]) > 1e-6 for k, v in hard.items())
+    check("dissolve: hard edge", partly <= len(hard) * 0.005 and 0 < len(hard) < len(whole), f"{partly} of {len(hard)} in between")
+    old = left(**{"Dissolve by Age": 1.0, "Dissolve Strength": 1.0})
+    emitter.set_inputs(obj, **{"Use Dissolve": False})
+    bpy.context.view_layer.update()
+    c = cloud(obj)
+    part = dict(zip(c["id"].tolist(), (c["age"] / c["lifetime"]).tolist()))
+    check("dissolve by age: young stay, old go", all(k in old for k, v in part.items() if v < 0.2) and not any(part[k] > 0.8 for k in old))
+
+    # On the water the pattern has to stick: whoever is left stays until its life ends, and nobody comes back.
+    emitter.set_inputs(obj, **{"Use Dissolve": True, "Dissolve by Age": 0.0, "Dissolve Strength": 0.0, "Dissolve Softness": 0.0})
+    frames = []
+    for frame in range(1, 41):
+        scene.frame_set(frame)
+        frames.append(set(cloud(obj)["id"].tolist()))
+    seen, back, newest = set(), 0, -1
+    for a, b in zip(frames, frames[1:]):
+        seen, newest = seen | a, max(a | {newest})
+        back += len({i for i in b - a if i <= newest})
+    check("dissolve: the pattern sticks to the water", back == 0 and len(seen) > 100, f"{back} of {len(seen)} came back")
+
+    # The liquid itself fades without jumps, however small the particles get.
+    emitter.set_inputs(obj, **{"Render As": 2, "Dissolve Softness": 0.2})
+    amounts = []
+    for s in np.linspace(1, -1, 41):
+        emitter.set_inputs(obj, **{"Dissolve Strength": float(s)})
+        amounts.append(liquid())
+    amounts = np.array(amounts) / amounts[0]
+    check("dissolve: the liquid fades", amounts[-1] == 0 and np.diff(amounts).max() < 0.02 and -np.diff(amounts).min() < 0.15,
+          " ".join(f"{v:.2f}" for v in amounts[::4]))
+    check("dissolve: changes need no replay", {"Use Dissolve", "Dissolve Strength", "Pattern Size"} <= playback.LOOK)
+
+    # Baked with a keyframed strength, down to empty frames at the end.
+    scene, obj = new_emitter(24, **{"Render As": 2, "Use Dissolve": True})
+    mod = emitter.modifier(obj)
+    path = f'["{emitter.identifiers(mod)["Dissolve Strength"]}"]'
+    for frame, strength in ((12, 1.0), (22, -1.0)):
+        emitter.set_inputs(obj, **{"Dissolve Strength": strength})
+        mod.keyframe_insert(path, frame=frame)
+    select(obj)
+    outcome = run("FluidDissolve", mode='FLUID', engine='UNITY', precision='PNG16')
+    check_fluid("FluidDissolve", obj, outcome, 1 / 60000, preview_tolerance=5e-4)
+
+
 def test_names():
     """A bake called like the particles must not be taken for a particle system."""
     from advanced_vat import playback
@@ -1448,7 +1532,9 @@ def test_old_file():
           and "AVAT View" not in bpy.data.objects and (emitter.value(obj, "Material") is None
           or emitter.value(obj, "Material").get("avat_particles") == 'SURFACE'))
     check("old file: gets the guard", emitter.APPROVED in emitter.identifiers(emitter.modifier(obj)))
-    check("old file: gets the curvature step", emitter.value(obj, "Curvature Smooth") == 1.0 and abs(emitter.value(obj, "Curvature Size") - 0.4) < 1e-6)
+    check("old file: gets the curvature step, turned off", emitter.value(obj, "Curvature Smooth") == 0.0 and abs(emitter.value(obj, "Curvature Size") - 0.4) < 1e-6)
+    check("old file: dissolve is off, with useful settings", not emitter.value(obj, "Use Dissolve") and all(
+        abs(emitter.value(obj, n) - d) < 1e-6 for n, _, d, *_ in emitter.MODULES["Dissolve"][1]))
     nodes = len(emitter.modifier(obj).node_group.nodes)
     emitter.upgrade_trees()
     check("old file: upgraded once", nodes == len(emitter.modifier(obj).node_group.nodes))

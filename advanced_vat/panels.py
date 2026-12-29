@@ -57,7 +57,9 @@ class AVAT_PT_particles(_Panel, bpy.types.Panel):
             layout.operator("advanced_vat.unique_particles", icon='DUPLICATE')
 
 
-LABELS = {"Arc Mode": "Mode", "Arc Speed": "Speed", "Arc Spread": "Spread"}  # they stand below Arc, like in Unity
+LABELS = {"Arc Mode": "Mode", "Arc Speed": "Speed", "Arc Spread": "Spread",  # they stand below Arc, like in Unity
+          "Dissolve Strength": "Strength", "Dissolve by Age": "By Age", "Dissolve Pattern": "Pattern",
+          "Dissolve Follow": "Follow", "Dissolve Edge": "Edge", "Dissolve Softness": "Softness"}
 
 
 def _unused(obj, name):

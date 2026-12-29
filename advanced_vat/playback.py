@@ -16,7 +16,8 @@ from bpy.app.handlers import persistent
 from . import emitter
 
 # These act after the simulation, so they show at once without a replay.
-LOOK = {"Use Size Curve", "Use Color Ramp", emitter.APPROVED} | {row[0] for row in emitter.MODULES["Render"][1]}
+LOOK = {"Use Size Curve", "Use Color Ramp", "Use Dissolve", emitter.APPROVED} | {
+    row[0] for module in ("Dissolve", "Render") for row in emitter.MODULES[module][1]}
 SLICE = 0.3  # seconds a replay may hold the interface before the viewport is drawn again
 QUICK = 0.15  # replays faster than this follow a slider while it is dragged
 PAUSE = 0.25  # others wait until the setting has been left alone for this long

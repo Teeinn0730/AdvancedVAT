@@ -28,6 +28,10 @@ ROUND = {'CONE', 'SPHERE', 'HEMISPHERE'}  # shapes with a radius and an arc
 RENDERS = [('POINTS', "Points", "Fast preview, renders as spheres in Cycles"),
            ('MESH', "Mesh", "A copy of an object on every particle"),
            ('SURFACE', "Liquid Surface", "One mesh wrapped around all particles, for Fluid VAT")]
+PATTERNS = [('DROPS', "Drops", "The liquid breaks up into clumps that shrink and vanish"),
+            ('HOLES', "Holes", "Round holes open up and leave a web that tears")]
+FOLLOWS = [('WATER', "Water", "The pattern moves along with the particles"),
+           ('SPACE', "Fixed", "The pattern stands still and the particles pass through it")]
 CURVES = {"Size over Lifetime": "Size Curve", "Speed over Lifetime": "Speed Curve", "Color over Lifetime": "Color Ramp"}
 
 STATS = "avat_stats"  # particle count, lowest and highest speed, on the faces of a liquid
@@ -63,6 +67,10 @@ MODULES = {
     "Collision": ("Use Collision", [
         ("Colliders", 'Collection', None, None, None), ("Bounce", F, 0.4, 0.0, 1.0), ("Friction", F, 0.1, 0.0, 1.0),
         ("Radius Scale", F, 1.0, 0.0, 3.0), ("Kill on Hit", B, False, None, None)]),
+    "Dissolve": ("Use Dissolve", [
+        ("Dissolve Strength", F, 0.0, -1.0, 1.0), ("Dissolve by Age", F, 0.0, 0.0, 1.0),
+        ("Dissolve Pattern", I, 0, 0, 1), ("Dissolve Follow", I, 0, 0, 1), ("Pattern Size", F, 0.5, 0.05, 5.0),
+        ("Distortion", F, 0.3, 0.0, 2.0), ("Dissolve Edge", F, 0.5, 0.0, 1.0), ("Dissolve Softness", F, 0.2, 0.0, 0.5)]),
     "Render": (None, [
         ("Render As", I, 0, 0, 2), ("Mesh Object", 'Object', None, None, None), ("Random Rotation", B, True, None, None),
         ("Material", 'Material', None, None, None),
@@ -70,7 +78,7 @@ MODULES = {
         ("Threshold", F, 0.1, 0.01, 1.0), ("Adaptivity", F, 0.0, 0.0, 1.0), ("Smooth Iterations", I, 3, 0, 20),
         # New inputs go last: identifiers count up, and trees of older versions get theirs in this order.
         (APPROVED, F, 0.0, None, None),
-        ("Curvature Smooth", F, 1.0, 0.0, 1.0), ("Curvature Size", F, 0.4, 0.1, 2.0)]),
+        ("Curvature Smooth", F, 0.0, 0.0, 1.0), ("Curvature Size", F, 0.4, 0.1, 2.0)]),
 }
 # Upper face count of each level, with the measured cost of a million estimated faces on one frame.
 SECONDS, SECONDS_CURVATURE, GIGABYTES = 0.3, 1.6, 0.3
@@ -324,6 +332,53 @@ def _curl_noise(b, get, time):
     return curl * (get("Noise Strength") / step)
 
 
+def _pattern_place(b, get, start, velocity, birth):
+    """Where a new particle belongs in the dissolve pattern: a position, and a distance along the stream.
+
+    Neighbours in the liquid must get neighbouring places. Those born together are told apart by where they
+    head for, those born one after the other by how far the stream has moved on in the meantime. That distance
+    uses the settings and not the speed of the particle, or small differences would add up over time.
+    Measured on several presets: looking further ahead than a tenth of a second, or along the stream at
+    full length, puts neighbours in different cells and turns the pattern into grain.
+    """
+    pace = b.math('MAXIMUM', b.math('ABSOLUTE', get("Speed Min") + get("Speed Max")) * 0.5, 1.0)
+    return start + velocity * 0.1, birth * pace * 0.5
+
+
+def _dissolve(b, get, points, life):
+    """Shrink the particles by a cell pattern, so that the liquid really breaks up before it is wrapped."""
+    scale = b.math('DIVIDE', 1.0, get("Pattern Size"))
+    warp = get("Distortion")
+
+    def cells(where, along, dimensions, content):
+        """From 0 in the middle of a cell to 1 far from every middle, with all values about equally common."""
+        where, along = where * scale, along * scale if along else None
+        extra = {"W": along} if along else {}
+        noise = b.node('ShaderNodeTexNoise', {"Vector": where, "Scale": 1.0, "Detail": 1.0, **extra}, noise_dimensions=dimensions)
+        where = where + (b.v(noise, "Color") - (0.5, 0.5, 0.5)) * (warp * 2.0)
+        cell = b.node('ShaderNodeTexVoronoi', {"Vector": where, "Scale": 1.0, **extra}, voronoi_dimensions=dimensions)
+        # The chance that a ball of this radius holds none of the randomly placed middles is exp(-volume).
+        volume = b.math('POWER', b.f(cell, "Distance"), float(dimensions[0])) * content
+        return 1.0 - b.math('EXPONENT', -volume)
+
+    moving = cells(b.attribute("pattern", 'FLOAT_VECTOR'), b.attribute("pattern_along"), '4D', math.pi ** 2 / 2)
+    still = cells(b.v(b.node('GeometryNodeInputPosition')), None, '3D', math.pi * 4 / 3)
+    cell = b.switch('FLOAT', get("Dissolve Follow"), moving, still)
+    cell = b.switch('FLOAT', get("Dissolve Pattern"), 1.0 - cell, cell)
+    amount = get("Dissolve Strength") - get("Dissolve by Age") * life * 2.0
+    amount = b.math('MINIMUM', b.math('MAXIMUM', cell + amount, 0.0), 1.0)
+    # Kept inside 0 to 1, so that strength 1 always leaves everything and -1 nothing.
+    edge, soft = get("Dissolve Edge"), get("Dissolve Softness")
+    low = b.math('MINIMUM', b.math('MAXIMUM', edge - soft, 0.0), 0.999)
+    high = b.math('MAXIMUM', b.math('MINIMUM', edge + soft, 1.0), low + 0.001)
+    keep = b.f(b.node('ShaderNodeMapRange', {"Value": amount, "From Min": low, "From Max": high},
+                      interpolation_type='SMOOTHSTEP'))
+    points = b.store(points, "dissolve", keep)
+    points = b.out(b.node('GeometryNodeDeleteGeometry', {
+        "Geometry": points, "Selection": b.less(b.attribute("dissolve"), 0.02)}, domain='POINT'))
+    return b.store(points, "size", b.attribute("size") * b.attribute("dissolve"))
+
+
 class _Numbers:
     """Plain number version of _Build.math, so that panel and nodes share one formula."""
 
@@ -423,8 +478,8 @@ def _fill(tree):
     shape_object = b.out(b.node('GeometryNodeObjectInfo', {"Object": get("Shape Object")}, transform_space='RELATIVE'), "Geometry")
     seed, born = get("Seed"), b.random(get("Seed"), 10)
     order = b.f(b.node('GeometryNodeInputIndex')) / count
-    start, heading = _shape(b, get, b.out(b.node('GeometryNodeRealizeInstances', {"Geometry": shape_object})),
-                            now - born * dt, order)
+    birth = now - born * dt
+    start, heading = _shape(b, get, b.out(b.node('GeometryNodeRealizeInstances', {"Geometry": shape_object})), birth, order)
     speed = b.random(seed, 11, get("Speed Min"), get("Speed Max"))
     velocity = b.vmath('NORMALIZE', b.direction(heading, matrix)) * speed
     new = b.store(new, "velocity", velocity, 'FLOAT_VECTOR')
@@ -434,6 +489,8 @@ def _fill(tree):
     new = b.store(new, "step", born * dt)
     trail = (b.v(begin, "Origin") - origin) * born  # where a moving emitter was at that moment
     new = b.out(b.node('GeometryNodeSetPosition', {"Geometry": new, "Position": b.point(start, matrix) + trail}))
+    place, along = _pattern_place(b, get, b.v(b.node('GeometryNodeInputPosition')), b.attribute("velocity", 'FLOAT_VECTOR'), birth)
+    new = b.store(b.store(new, "pattern", place, 'FLOAT_VECTOR'), "pattern_along", along)
     join = b.node('GeometryNodeJoinGeometry')
     b.set(join, 0, new)
     b.set(join, 0, b.store(old, "step", dt))
@@ -509,6 +566,7 @@ def _fill(tree):
     curve = b.node('ShaderNodeFloatCurve', {"Value": life}, name="Size Curve", label="Size Curve")
     size = b.attribute("start_size") * b.switch('FLOAT', get("Use Size Curve"), 1.0, b.f(curve))
     points = b.store(points, "size", size)
+    points = b.switch('GEOMETRY', get("Use Dissolve"), points, _dissolve(b, get, points, life)).socket
     ramp = b.node('ShaderNodeValToRGB', {"Fac": life}, name="Color Ramp", label="Color Ramp")
     color = b.switch('RGBA', get("Use Color Ramp"), (1.0, 1.0, 1.0, 1.0), b.out(ramp, "Color"))
     points = b.store(points, "color", color, 'FLOAT_COLOR')  # the name before 0.4.0, which Cycles reads as black
@@ -590,11 +648,11 @@ def _write_curves(tree, saved):
             mapping.update()
 
 
-VERSION_KEY, VERSION = "avat_version", 8
+VERSION_KEY, VERSION = "avat_version", 9
 REMOVED = {"Random Roll"}  # inputs that only 0.4.0 had
 RENAMED = {"Volume": "Radius Thickness"}  # in 0.9.0
-# Node and link counts of trees made by 0.2.x, 0.3.0, 0.4.0, 0.5.0 to 0.6.3, 0.7.0 and 0.8.0. Anything else was edited by hand.
-RELEASED = {(517, 857), (559, 929), (584, 967), (573, 950), (616, 1005), (692, 1149)}
+# Node and link counts of trees made by 0.2.x, 0.3.0, 0.4.0, 0.5.0 to 0.6.3, 0.7.0, 0.8.0 and 0.9.0 to 0.10.1. Anything else was edited by hand.
+RELEASED = {(517, 857), (559, 929), (584, 967), (573, 950), (616, 1005), (692, 1149), (708, 1177)}
 
 def _upgrade(tree):
     """Rebuild a tree of an older version in place. Inputs, keyframes and curves are kept."""
@@ -609,7 +667,8 @@ def _upgrade(tree):
     _write_curves(tree, curves)
     # Blender gives modifiers that already use the tree a zero for a new input, whatever its default.
     added = {i.name: (i.identifier, i.default_value) for i in tree.interface.items_tree
-             if i.name in {"Curvature Smooth", "Curvature Size", "Arc", "Arc Speed"} - known}
+             if i.name in {"Curvature Smooth", "Curvature Size", "Arc", "Arc Speed",
+                           "Pattern Size", "Distortion", "Dissolve Edge", "Dissolve Softness"} - known}
     for obj in bpy.data.objects:
         for mod in obj.modifiers:
             if mod.type == 'NODES' and mod.node_group == tree:
@@ -747,6 +806,7 @@ def _choice(name, items):
 
 CHOICES = {"Space": ("advanced_vat_space", SPACES), "Shape": ("advanced_vat_shape", SHAPES),
            "Arc Mode": ("advanced_vat_arc_mode", ARC_MODES),
+           "Dissolve Pattern": ("advanced_vat_pattern", PATTERNS), "Dissolve Follow": ("advanced_vat_follow", FOLLOWS),
            "Render As": ("advanced_vat_render", RENDERS)}
 
 
