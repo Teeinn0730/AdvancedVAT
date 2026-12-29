@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
 
-from . import playback
-
 
 def _precision_changed(self, _context):
     # Half floats have room for coarse normals only, so there it is a choice to make on purpose.
@@ -13,7 +11,7 @@ class AVAT_Settings(bpy.types.PropertyGroup):
     mode: bpy.props.EnumProperty(
         name="Mode", default='FLUID',
         items=[
-            ('FLUID', "Fluid", "Topology may change on every frame: Mantaflow liquid, particle surfaces, remeshed geometry"),
+            ('FLUID', "Fluid", "Topology may change on every frame: Mantaflow liquid, Geometry Nodes, remeshed geometry"),
             ('RIGID', "Rigid", "Every object is one piece that only moves, rotates and scales uniformly"),
             ('SOFT', "Soft", "Topology is constant and vertices deform: cloth, shape keys, armatures"),
             ('BONE', "Bone", "Like Soft, but stores a few moving bones instead of every vertex. Textures are far smaller, "
@@ -84,25 +82,6 @@ class AVAT_Settings(bpy.types.PropertyGroup):
         name="Max Texture Size", default='8192',
         items=[(s, s, "") for s in ('2048', '4096', '8192', '16384')])
     export_mesh: bpy.props.BoolProperty(name="Export Mesh", default=True)
-
-    show_shape: bpy.props.BoolProperty(
-        name="Show Shape", default=True, description="Outline the emission shape of the selected particle object in the viewport")
-
-    show_controls: bpy.props.BoolProperty(
-        name="Playback Panel", default=True, description="Floating playback controls while a particle object is active")
-    playback_speed: bpy.props.FloatProperty(
-        name="Playback Speed", default=1.0, min=0.01, soft_max=5.0, max=100.0,
-        description="Speed of the preview. Does not change the simulation, renders or VAT")
-    playback_time: bpy.props.FloatProperty(
-        name="Playback Time", options={'SKIP_SAVE'}, min=0.0, get=playback.get_time, set=playback.set_time,
-        description="Seconds since the first frame")
-    resimulate: bpy.props.BoolProperty(
-        name="Resimulate", default=True, update=playback.catch_up, description="Replay up to the current frame whenever a particle setting changes")
-    show_bounds: bpy.props.BoolProperty(name="Show Bounds", description="Box around the particles", update=playback.touch)
-    only_selected: bpy.props.BoolProperty(
-        name="Show Only Selected", description="Hide the other particle objects in the viewport", update=playback.touch)
-    controls_offset: bpy.props.IntVectorProperty(size=2, default=(12, 12))
-    controls_closed: bpy.props.BoolProperty()
 
     analysis: bpy.props.StringProperty(default="", options={'SKIP_SAVE'})  # lines of "name<tab>value"
     report: bpy.props.StringProperty(default="", options={'SKIP_SAVE'})

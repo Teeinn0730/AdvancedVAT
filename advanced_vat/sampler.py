@@ -136,6 +136,22 @@ def sample_bones(context, bones, start, world_space):
     return out
 
 
+def shown_as_points(context, targets):
+    """Name of a target that consists of loose points and has no faces on this frame, or None."""
+    points, solid = set(), set()
+    wanted = {o.name_full for o in targets}
+    for inst in context.evaluated_depsgraph_get().object_instances:
+        source = inst.parent if inst.is_instance else inst.object
+        if source is None or source.original.name_full not in wanted:
+            continue
+        if inst.object.type == 'POINTCLOUD':
+            if len(inst.object.data.points):
+                points.add(source.original.name)
+        elif inst.object.type != 'MESH' or len(inst.object.data.polygons):
+            solid.add(source.original.name)
+    return min(points - solid, default=None)
+
+
 def sample_geometry(context, targets, world_space, corners=False, materials=None, bones=None):
     """Merge the evaluated geometry of `targets`, including the instances they generate.
 

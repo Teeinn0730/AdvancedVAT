@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """blender -b --factory-startup -P tests/test_bake.py -- [output folder] [test names...]
 
-Run the names in parallel processes to save time: particles mantaflow rigid soft errors
-    emission shapes motion collision emitter_vat emitter_speed sliders guard gizmo look playback old_file
+Run the names in parallel processes to save time; NAMES below lists them.
 
 Simulates, bakes, then compares the source animation with what the written files decode to.
 """
@@ -19,13 +18,13 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import advanced_vat
-from advanced_vat import bake, emitter, encode, sampler
+from advanced_vat import bake, encode, sampler
 
 advanced_vat.register()
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = os.path.abspath(args[0]) if args else tempfile.mkdtemp()
-NAMES = args[1:] or ["particles", "particles_png", "particles_exr32", "particles_unreal", "particles_half", "particles_limit", "packing", "slivers", "mantaflow", "rigid", "soft", "bones", "armature", "errors", "emission", "shapes", "motion", "collision",
-                     "emitter_vat", "emitter_speed", "sliders", "guard", "gizmo", "look", "playback", "smooth", "dissolve", "names", "old_file"]
+NAMES = args[1:] or ["particles", "particles_png", "particles_exr32", "particles_unreal", "particles_half", "particles_limit",
+                     "packing", "slivers", "instances", "points", "mantaflow", "rigid", "soft", "bones", "armature", "errors"]
 failures = []
 
 
@@ -183,17 +182,66 @@ def check_fluid(name, target, outcome, tolerance, preview_tolerance=0.0):
     check(f"{name}: preview matches", preview_worst <= max(extent * tolerance * 1.5, preview_tolerance), f"bounds error {preview_worst:.6f}")
 
 
-def particle_surface():
-    """A liquid that starts late, so that the first frames are empty, and changes its topology on every frame."""
-    scene, obj = new_emitter(40, **{"Rate": 0.0, "Burst Count": 60, "Burst Time": 0.12, "Burst Cycles": 20, "Burst Interval": 0.05,
-                                    "Lifetime Min": 0.7, "Lifetime Max": 0.8, "Render As": 2, "Voxel Size": 0.05})
+def spray(end=40, show='SURFACE'):
+    """Drops thrown up from 0.12 s on, made with Geometry Nodes: no faces on the first frames, and a new topology on
+    every later one. `show`: SURFACE wraps them in a liquid, MESH puts a sphere on each, POINTS leaves them bare."""
+    scene = reset(end)
+    obj = bpy.data.objects.new("Spray", bpy.data.meshes.new("Spray"))
+    scene.collection.objects.link(obj)
     select(obj)
+    tree = bpy.data.node_groups.new("Spray", 'GeometryNodeTree')
+    tree.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    tree.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+
+    def node(kind, *inputs, **props):
+        n = tree.nodes.new(kind)
+        for k, v in props.items():
+            setattr(n, k, v)
+        for socket, v in zip([i for i in n.inputs if i.enabled], inputs):
+            if isinstance(v, bpy.types.NodeSocket):
+                tree.links.new(v, socket)
+            elif v is not None:
+                socket.default_value = v
+        return next(o for o in n.outputs if o.enabled)
+
+    def math(operation, a, b):
+        return node('ShaderNodeMath', a, b, operation=operation)
+
+    index = node('GeometryNodeInputIndex')
+    now = node('GeometryNodeInputSceneTime')
+    birth = math('ADD', math('MULTIPLY', index, 0.001), 0.12)
+    age = math('SUBTRACT', now, birth)
+    speed = node('FunctionNodeRandomValue', (-1.0, -1.0, 2.0), (1.0, 1.0, 4.0), index, 3, data_type='FLOAT_VECTOR')
+    place = node('ShaderNodeVectorMath', speed, None, None, operation='SCALE')
+    tree.links.new(age, place.node.inputs["Scale"])
+    fall = node('ShaderNodeCombineXYZ', 0.0, 0.0, math('MULTIPLY', math('MULTIPLY', age, age), -4.9))
+    points = node('GeometryNodePoints', 1200, node('ShaderNodeVectorMath', place, fall, operation='ADD'), 0.12)
+    gone = node('FunctionNodeBooleanMath', math('LESS_THAN', age, 0.0), math('GREATER_THAN', age, 0.75), operation='OR')
+    result = node('GeometryNodeDeleteGeometry', points, gone)
+    if show == 'MESH':
+        ball = node('GeometryNodeMeshIcoSphere', 0.1, 1)
+        n = tree.nodes.new('GeometryNodeInstanceOnPoints')
+        tree.links.new(result, n.inputs["Points"])
+        tree.links.new(ball, n.inputs["Instance"])
+        result = n.outputs[0]
+    elif show == 'SURFACE':
+        volume = tree.nodes.new('GeometryNodePointsToVolume')
+        volume.resolution_mode = 'VOXEL_SIZE'
+        volume.inputs["Voxel Size"].default_value, volume.inputs["Radius"].default_value = 0.05, 0.12
+        tree.links.new(result, volume.inputs["Points"])
+        mesh = tree.nodes.new('GeometryNodeVolumeToMesh')
+        tree.links.new(volume.outputs[0], mesh.inputs["Volume"])
+        smooth = tree.nodes.new('GeometryNodeSetShadeSmooth')
+        tree.links.new(mesh.outputs[0], smooth.inputs["Geometry"])
+        result = smooth.outputs[0]
+    tree.links.new(result, tree.nodes.new('NodeGroupOutput').inputs[0])
+    obj.modifiers.new("Spray", 'NODES').node_group = tree
     return scene, obj
 
 
 def particle_bake(label, precision, tolerance, engine='UNITY', packed=None):
     """packed: None leaves the option as choosing the precision has set it."""
-    scene, surface = particle_surface()
+    scene, surface = spray()
     select(surface)
     new = hasattr(scene.advanced_vat, "pack_normals")
     out = run(label, mode='FLUID', precision=precision, engine=engine, **({} if packed is None or not new else {"pack_normals": packed}))
@@ -257,7 +305,7 @@ def test_packing():
     print(f"RESULT separate texture, for comparison: worst {angle.max():.2f} degrees, average {angle.mean():.2f}")
 
     # Baking again with other settings names the files that are left over.
-    _, surface = particle_surface()
+    _, surface = spray()
     bpy.context.scene.frame_end = 8
     select(surface)
     shutil.rmtree(os.path.join(OUT, "Switch"), ignore_errors=True)
@@ -270,7 +318,7 @@ def test_packing():
 
 
 def test_particles_limit():
-    scene, surface = particle_surface()
+    scene, surface = spray()
     select(surface)
     bpy.ops.advanced_vat.analyze()
     found = dict(line.split("\t") for line in scene.advanced_vat.analysis.split("\n"))
@@ -302,6 +350,32 @@ def test_particles_limit():
     check("operator: bake", bpy.ops.advanced_vat.bake() == {'FINISHED'}, scene.advanced_vat.report)
     count = len([o for o in bpy.data.objects if o.get("advanced_vat_preview") == "FluidLimited"])
     check("re-bake replaces the preview", count == 1)
+
+
+def test_instances():
+    """Spheres on points are instances; every one ends up in the bake."""
+    scene, obj = spray(24, 'MESH')
+    out = run("FluidInstances", mode='FLUID', precision='EXR16', engine='UNITY')
+    check("instances: every sphere is there", out["info"]["triangles"] % 20 == 0 and out["info"]["triangles"] > 2000, str(out["info"]["triangles"]))
+    check_fluid("FluidInstances", obj, out, 1 / 3500)
+
+
+def test_points():
+    """Points have no surface: refused alone, reported next to a mesh."""
+    scene, obj = spray(12, 'POINTS')
+    for job in (lambda: run("Bad", mode='FLUID'), lambda: list(bake.analyze(bpy.context, scene.advanced_vat, {}))):
+        try:
+            job()
+            check("points are refused", False)
+        except bake.BakeError as ex:
+            check("points are refused", "Spray shows points" in str(ex), str(ex))
+    both = bpy.data.collections.new("Both")
+    scene.collection.children.link(both)
+    both.objects.link(obj)
+    bpy.ops.mesh.primitive_cube_add()
+    both.objects.link(bpy.context.object)
+    out = run("PointsAndCube", mode='FLUID', target='COLLECTION', collection=both)
+    check("points next to a mesh are reported", sum("Spray shows points" in w for w in out["warnings"]) == 1, str(out["warnings"]))
 
 
 def test_mantaflow():
@@ -607,958 +681,6 @@ def test_errors():
         check("oversized textures are refused", False)
     except bake.BakeError as ex:
         check("oversized textures are refused", True, str(ex))
-
-
-def new_emitter(end=24, preset='FOUNTAIN', fps=24, **values):
-    scene = reset(end)
-    scene.render.fps = fps
-    obj = emitter.create(bpy.context, preset)
-    emitter.set_inputs(obj, **{k.replace("_", " "): v for k, v in values.items()})
-    return scene, obj
-
-
-# One unmoving-forces particle recipe: everything random is switched off.
-PLAIN = {"Gravity": 0.0, "Speed Min": 2.0, "Speed Max": 2.0, "Lifetime Min": 100.0, "Lifetime Max": 100.0,
-         "Size Min": 0.1, "Size Max": 0.1, "Radius": 0.0, "Angle": 0.0, "Use Size Curve": False}
-
-
-def cloud(obj):
-    """World positions and attributes of the points on the current frame."""
-    for inst in bpy.context.evaluated_depsgraph_get().object_instances:
-        if inst.object.type == 'POINTCLOUD' and inst.object.original == obj or (inst.parent and inst.parent.original == obj):
-            data, m = inst.object.data, np.array(inst.matrix_world)
-            n, out = len(data.points), {}
-            for name in ("position", "velocity", "age", "lifetime", "start_size", "size", "id", "color"):
-                a = data.attributes[name]
-                field, width = {'FLOAT_VECTOR': ("vector", 3), 'FLOAT_COLOR': ("color", 4)}.get(a.data_type, ("value", 1))
-                buf = np.empty(n * width, np.int32 if a.data_type == 'INT' else np.float32)
-                a.data.foreach_get(field, buf)
-                out[name] = buf.reshape(-1, width) if width > 1 else buf
-            out["position"] = out["position"] @ m[:3, :3].T + m[:3, 3]
-            return out
-    return {"position": np.zeros((0, 3)), "id": np.zeros(0, int), "age": np.zeros(0)}
-
-
-def simulate(scene, obj, end=None):
-    frames = {}
-    for frame in range(scene.frame_start, (end or scene.frame_end) + 1):
-        scene.frame_set(frame)
-        frames[frame] = cloud(obj)
-    return frames
-
-
-def test_emission():
-    scene, obj = new_emitter(49, **{**PLAIN, "Rate": 100.0})
-    runs = simulate(scene, obj)
-    count = [len(runs[f]["id"]) for f in (1, 25, 49)]
-    check("rate: 100 per second", count == [0, 100, 200], str(count))
-    check("ids are unique", len(set(runs[49]["id"])) == 200)
-    again = simulate(scene, obj)
-    check("replay is identical", all(np.array_equal(runs[f]["position"], again[f]["position"]) for f in runs))
-    emitter.set_inputs(obj, **{"Rate": 10.0, "Seed": 5})
-    changed = simulate(scene, obj)
-    check("changed settings apply on replay", len(changed[49]["id"]) == 20, str(len(changed[49]["id"])))
-    emitter.set_inputs(obj, **{"Rate": 1000.0, "Max Particles": 150})
-    check("max particles", len(simulate(scene, obj)[49]["id"]) == 150)
-
-    scene, obj = new_emitter(73, **{**PLAIN, "Rate": 0.0, "Duration": 1.0, "Looping": False, "Burst Count": 10,
-                                    "Burst Time": 0.25, "Burst Cycles": 3, "Burst Interval": 0.25})
-    runs = simulate(scene, obj)
-    count = [len(runs[f]["id"]) for f in (7, 8, 14, 20, 73)]
-    check("bursts: 3 cycles, once", count == [0, 10, 20, 30, 30], str(count))
-    emitter.set_inputs(obj, Looping=True)
-    check("bursts: repeat when looping", len(simulate(scene, obj)[73]["id"]) == 90)
-    emitter.set_inputs(obj, **{"Looping": False, "Rate": 100.0, "Burst Count": 0})
-    check("rate stops after the duration", len(simulate(scene, obj)[73]["id"]) == 100)
-
-    scene, obj = new_emitter(73, **{**PLAIN, "Rate": 100.0, "Lifetime Min": 0.5, "Lifetime Max": 1.0})
-    last = simulate(scene, obj)[73]
-    check("lifetime: particles die", 60 <= len(last["id"]) <= 90 and (last["age"] <= last["lifetime"]).all(), str(len(last["id"])))
-
-
-def test_shapes():
-    bpy_count = {"Rate": 0.0, "Burst Count": 4000, "Speed Min": 0.0, "Speed Max": 0.0}
-
-    def born(**extra):
-        scene, obj = new_emitter(2, **{**PLAIN, **bpy_count, **extra})
-        return simulate(scene, obj)[2]["position"]
-
-    r = np.linalg.norm(born(Shape=1, Radius=2.0, **{"Radius Thickness": 0.0}), axis=1)
-    check("sphere shell", np.abs(r - 2).max() < 1e-3)
-    p = born(Shape=1, Radius=2.0, **{"Radius Thickness": 1.0})
-    r = np.linalg.norm(p, axis=1)
-    check("sphere volume is even", r.max() < 2.001 and abs((r < 1).mean() - 0.125) < 0.02 and np.abs(p.mean(0)).max() < 0.08, f"{(r < 1).mean():.3f}")
-    check("hemisphere", born(Shape=2, Radius=2.0)[:, 2].min() > -1e-4)
-    p = born(Shape=3, **{"Box Size": (1.0, 2.0, 3.0)})
-    check("box", np.allclose(np.ptp(p, axis=0), (1, 2, 3), atol=0.02), str(np.ptp(p, axis=0)))
-
-    # Part of the way around. Angles are in turns of the whole circle.
-    def turns(p):
-        return np.arctan2(p[:, 1], p[:, 0]) / (2 * np.pi) % 1.0
-
-    for shape in range(3):
-        p = born(Shape=shape, Radius=1.0, Arc=90.0, **{"Radius Thickness": 0.5})
-        t, r = turns(p), np.linalg.norm(p, axis=1)
-        check(f"{emitter.SHAPES[shape][1]}: arc and thickness", t.max() < 0.2501 and np.histogram(t, 5, (0, 0.25))[0].min() > 700
-              and 0.499 < r.min() < 0.52 and 0.98 < r.max() < 1.001, f"turns {t.min():.3f} to {t.max():.3f}, radius {r.min():.3f} to {r.max():.3f}")
-    t = turns(born(Radius=1.0, **{"Arc Spread": 0.25}))
-    check("arc spread: four places", np.allclose(np.unique(np.round(t, 4) % 1), (0, 0.25, 0.5, 0.75)), str(np.unique(np.round(t, 4) % 1)))
-    t = np.sort(turns(born(Radius=1.0, Arc=180.0, **{"Arc Mode": 3})))
-    check("burst spread: even", np.allclose(np.diff(t), 0.5 / 4000, atol=2e-5), f"{np.diff(t).min():.6f} to {np.diff(t).max():.6f}")
-    for mode, speed in ((1, 0.8), (1, -0.8), (2, 0.8)):
-        scene, obj = new_emitter(49, **{**PLAIN, "Rate": 100.0, "Speed Min": 0.0, "Speed Max": 0.0, "Radius": 1.0, "Arc": 180.0,
-                                        "Arc Mode": mode, "Arc Speed": speed})
-        c = simulate(scene, obj)[49]
-        travel = (2.0 - c["age"]) * speed
-        expected = travel % 1.0 if mode == 1 else 1.0 - np.abs(travel % 2.0 - 1.0)
-        off = np.abs(turns(c["position"]) * 2 - expected)
-        off = np.minimum(off, np.abs(off - 1) if mode == 1 else off)
-        check(f"arc {emitter.ARC_MODES[mode][1]}, speed {speed}", len(off) > 150 and off.max() < 2e-3, f"off by {off.max():.5f} of the arc")
-
-    scene, obj = new_emitter(2, **{**PLAIN, **bpy_count, "Radius": 0.5, "Angle": 30.0, "Speed Min": 2.0, "Speed Max": 2.0})
-    v = simulate(scene, obj)[2]["velocity"]
-    lean = np.degrees(np.arccos(np.clip(v[:, 2] / 2, -1, 1)))
-    check("cone angle and speed", 29 < lean.max() < 30.1 and np.allclose(np.linalg.norm(v, axis=1), 2, atol=1e-3), f"{lean.max():.2f}")
-
-    # Two quads, one three times larger, seen from a moved and rotated emitter.
-    scene, obj = new_emitter(2, **{**PLAIN, **bpy_count, "Speed Min": 1.0, "Speed Max": 1.0})
-    mesh = bpy.data.meshes.new("areas")
-    mesh.from_pydata([(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1), (2, 0, 1), (5, 0, 1), (5, 1, 1), (2, 1, 1)], [], [(0, 1, 2, 3), (4, 5, 6, 7)])
-    area = bpy.data.objects.new("areas", mesh)
-    scene.collection.objects.link(area)
-    obj.location, obj.rotation_euler = (3, 2, 1), (0.4, 0.2, 1.0)
-    emitter.set_inputs(obj, **{"Shape": 4, "Shape Object": area})
-    c = simulate(scene, obj)[2]
-    p = c["position"]
-    on = (p[:, 2] > 0.999) & (p[:, 2] < 1.05) & (((p[:, 0] >= -1e-3) & (p[:, 0] < 1.001)) | ((p[:, 0] > 1.999) & (p[:, 0] < 5.001)))
-    share = (p[:, 0] > 1.5).mean()
-    check("mesh: on the surface, by area", on.all() and abs(share - 0.75) < 0.03, f"{on.mean():.3f} on, share {share:.3f}")
-    check("mesh: along the normals", np.allclose(c["velocity"], (0, 0, 1), atol=1e-3), str(c["velocity"][0]))
-
-
-def test_motion():
-    burst = {"Rate": 0.0, "Burst Count": 50}
-    scene, obj = new_emitter(49, **{**PLAIN, **burst, "Gravity": 1.0, "Speed Min": 10.0, "Speed Max": 10.0})
-    c = simulate(scene, obj)[49]
-    exact = 10 * c["age"] - 0.5 * 9.81 * c["age"] ** 2
-    error = np.abs(c["position"][:, 2] - exact).max()
-    check("gravity follows the parabola", error < 0.01, f"max error {error:.3f} m after 2 s")
-    check("gravity: speed", np.allclose(c["velocity"][:, 2], 10 - 9.81 * c["age"], atol=1e-2))
-    emitter.set_inputs(obj, Gravity=0.0, Drag=1.5)
-    c = simulate(scene, obj)[49]
-    check("drag decays exponentially", np.allclose(c["velocity"][:, 2], 10 * np.exp(-1.5 * c["age"]), rtol=1e-3))
-    emitter.set_inputs(obj, Drag=0.0, Force=(3.0, 0.0, 0.0))
-    c = simulate(scene, obj)[49]
-    check("constant force", np.allclose(c["velocity"][:, 0], 3 * c["age"], atol=1e-2))
-
-    scene, obj = new_emitter(49, 'BURST', **{"Use Noise": True})
-    a = simulate(scene, obj)[49]["position"]
-    emitter.set_inputs(obj, **{"Use Noise": False})
-    b = simulate(scene, obj)[49]["position"]
-    moved = np.linalg.norm(a - b, axis=1)
-    check("noise pushes particles around", 0.05 < moved.mean() < 5 and np.isfinite(a).all(), f"mean {moved.mean():.2f} m")
-
-    scene, obj = new_emitter(25, **{**PLAIN, **burst, "Lifetime Min": 2.0, "Lifetime Max": 2.0, "Use Size Curve": True, "Use Color Ramp": True})
-    curve = obj.modifiers[0].node_group.nodes["Size Curve"].mapping
-    while len(curve.curves[0].points) > 2:
-        curve.curves[0].points.remove(curve.curves[0].points[1])
-    curve.curves[0].points[0].location, curve.curves[0].points[1].location = (0, 1), (1, 0)
-    curve.update()
-    c = simulate(scene, obj)[25]
-    check("size curve", np.allclose(c["size"], 0.1 * (1 - c["age"] / 2), atol=2e-3))
-    check("color ramp", np.ptp(c["color"][:, 0]) < 0.05 and 0.1 < c["color"][0, 0] < 0.55, str(c["color"][0]))
-    emitter.set_inputs(obj, **{"Use Speed Curve": True})
-    slow = simulate(scene, obj)[25]["position"][:, 2].mean()
-    check("speed curve", slow < c["position"][:, 2].mean() * 0.95)
-
-    # A moving emitter: world particles stay behind, local ones follow.
-    for space, spread in ((0, 4.0), (1, 0.0)):
-        scene, obj = new_emitter(25, **{**PLAIN, "Rate": 240.0, "Speed Min": 0.0, "Speed Max": 0.0, "Space": space})
-        for frame, x in ((1, 0.0), (25, 4.0)):
-            obj.location.x = x
-            obj.keyframe_insert("location", frame=frame)
-        for curve in obj.animation_data.action.fcurves:
-            for k in curve.keyframe_points:
-                k.interpolation = 'LINEAR'
-        x = np.sort(simulate(scene, obj)[25]["position"][:, 0])
-        check(f"space {emitter.SPACES[space][1]}", abs(np.ptp(x) - spread) < 0.05 and x.max() < 4.01, f"x {x.min():.2f} to {x.max():.2f}")
-        if space == 0:
-            check("moving emitter leaves no gaps", np.diff(x).max() < 0.12, f"largest gap {np.diff(x).max():.3f}")
-
-
-def test_collision():
-    values = {**PLAIN, "Rate": 0.0, "Burst Count": 300, "Gravity": 1.0, "Shape": 3, "Box Size": (1.5, 1.5, 0.0), "Speed Min": 0.0,
-              "Speed Max": 0.0, "Use Collision": True, "Bounce": 0.5, "Friction": 0.2}
-    scene, obj = new_emitter(97, **values)
-    obj.location.z = 2
-    walls = bpy.data.collections.new("walls")
-    scene.collection.children.link(walls)
-    bpy.ops.mesh.primitive_plane_add(size=4)
-    plane = bpy.context.object
-    scene.collection.objects.unlink(plane)
-    walls.objects.link(plane)
-    emitter.set_inputs(obj, Colliders=walls)
-    runs = simulate(scene, obj)
-    low = min(r["position"][:, 2].min() for r in runs.values() if len(r["id"]))
-    check("floor: nothing gets through", low > 0.05 - 1e-3, f"lowest centre {low:.4f}, radius 0.05")
-    after = max(runs[f]["position"][:, 2].max() for f in range(22, 34))
-    check("floor: bounces back to about a quarter of the height", abs(after - 0.54) < 0.08, f"{after:.2f}, ideal 0.54")
-    still = np.abs(runs[97]["position"] - runs[90]["position"]).max()
-    check("floor: comes to rest", still < 1e-3, f"moved {still:.5f}")
-
-    plane.rotation_euler.y = 0.5
-    normal = np.array([np.sin(0.5), 0, np.cos(0.5)])
-    runs = simulate(scene, obj, 60)
-    last = runs[60]["position"]
-    height = min((p[np.abs(p[:, 0]) < 1.6] @ normal).min(initial=9) for p in (r["position"] for r in runs.values()))
-    check("slope: slides down without sinking in", height > 0.045 and last[:, 0].mean() > 1, f"clearance {height:.4f}, x {last[:, 0].mean():.2f}")
-
-    plane.rotation_euler.y = 0
-    emitter.set_inputs(obj, **{"Kill on Hit": True})
-    check("kill on hit", len(simulate(scene, obj, 30)[30]["id"]) == 0)
-
-    # Fast particles inside a closed box, from a transformed emitter.
-    bpy.ops.mesh.primitive_cube_add(size=4)
-    box = bpy.context.object
-    scene.collection.objects.unlink(box)
-    walls.objects.link(box)
-    walls.objects.unlink(plane)
-    obj.location, obj.rotation_euler = (0.5, 0.2, 0), (0.3, 0.8, 0)
-    emitter.set_inputs(obj, **{"Kill on Hit": False, "Shape": 1, "Radius": 0.1, "Speed Min": 20.0, "Speed Max": 40.0, "Bounce": 0.9})
-    runs = simulate(scene, obj, 60)
-    out = np.abs(runs[60]["position"]).max(1) > 2.001
-    check("closed box holds fast particles", out.mean() <= 0.01, f"{out.sum()} of {len(out)} escaped")
-
-
-def test_emitter_vat():
-    scene, obj = new_emitter(24, **{"Rate": 300.0, "Render As": 0})
-    select(obj)
-    try:
-        run("Bad", mode='FLUID')
-        check("points are refused with advice", False)
-    except bake.BakeError as ex:
-        check("points are refused with advice", "Render As" in str(ex), str(ex))
-    emitter.set_inputs(obj, **{"Render As": 2, "Curvature Smooth": 1.0})
-    check("operator: set up VAT", bpy.ops.advanced_vat.particles_to_vat() == {'FINISHED'} and scene.advanced_vat.asset_name == obj.name)
-    scene.frame_set(15)  # baking has to start over wherever the timeline is
-    check_fluid("EmitterFluid", obj, run("EmitterFluid", precision='EXR16', engine='UNITY'), 1 / 3500)
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, location=(5, 0, 0))
-    piece = bpy.context.object
-    emitter.set_inputs(obj, **{"Render As": 1, "Mesh Object": piece, "Rate": 60.0})
-    select(obj)
-    out = run("EmitterMesh", precision='EXR16', engine='UNITY')
-    check_fluid("EmitterMesh", obj, out, 1 / 3500)
-
-
-def slider(mod, name):
-    ui = mod.id_properties_ui(emitter.identifiers(mod)[name]).as_dict()
-    return ui["soft_min"], ui["soft_max"], ui["min"], ui["max"]
-
-
-def test_sliders():
-    scene, obj = new_emitter(5, **{"Render As": 2})
-    mod = emitter.modifier(obj)
-    wrong = [n for _, inputs in emitter.MODULES.values() for n, kind, _, low, high in inputs
-             if low is not None and not np.allclose(slider(mod, n)[:2], (low, high))]
-    check("sliders: dragging is limited", not wrong, str(wrong))
-    typed = [n for _, inputs in emitter.MODULES.values() for n, kind, _, low, high in inputs
-             if low is not None and not (slider(mod, n)[2] < -1e6 and slider(mod, n)[3] > 1e6)]
-    check("sliders: typing is not", not typed, str(typed))
-    outside = [n for k, (_, _, values) in emitter.PRESETS.items() for n, v in values.items()
-               for _, inputs in emitter.MODULES.values() for m, _, _, low, high in inputs
-               if m == n and low is not None and not low <= v <= high]
-    check("sliders: presets lie inside", not outside, str(outside))
-    emitter.set_inputs(obj, **{"Voxel Size": 0.025})
-    scene.frame_set(1)
-    scene.frame_set(3)
-    check("typed value is kept", abs(emitter.value(obj, "Voxel Size") - 0.025) < 1e-6)
-
-    # A file saved by 0.2.0, with its wide sliders.
-    for item in mod.node_group.interface.items_tree:
-        if item.item_type == 'SOCKET' and item.name == "Voxel Size":
-            item.min_value, item.max_value = 0.001, 10.0
-    path, name = os.path.join(OUT, "old.blend"), obj.name
-    check("old file: starts wide", np.isclose(slider(mod, "Voxel Size")[0], 0.001))
-    bpy.ops.wm.save_as_mainfile(filepath=path)
-    bpy.ops.wm.open_mainfile(filepath=path)
-    obj = bpy.data.objects[name]
-    check("old file: limited on load", np.isclose(slider(emitter.modifier(obj), "Voxel Size")[0], 0.03))
-    check("old file: values kept", abs(emitter.value(obj, "Voxel Size") - 0.025) < 1e-6)
-
-
-def test_guard():
-    def shown(obj):
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        return "points" if emitter.shows_points(obj, depsgraph) else "liquid" if len(obj.evaluated_get(depsgraph).data.polygons) else "nothing"
-
-    def play(scene, last=12):
-        for frame in range(1, last + 1):
-            scene.frame_set(frame)
-
-    # The estimate against real peaks: never far below, and the count itself close.
-    for label, preset, values, last in (("fountain", 'FOUNTAIN', {}, 72), ("burst", 'BURST', {}, 30),
-                                        ("cycles", 'BURST', {"Burst Count": 100, "Burst Cycles": 4, "Burst Interval": 0.25}, 30),
-                                        ("looping bursts", 'BURST', {"Burst Count": 50, "Looping": True, "Duration": 0.5}, 96)):
-        scene, obj = new_emitter(last, preset, **values)
-        ids = emitter.identifiers(emitter.modifier(obj))
-        guess = emitter._peak_particles(emitter._Numbers, lambda n: emitter.modifier(obj)[ids[n]])
-        real = max(len(c["id"]) for c in simulate(scene, obj).values())
-        check(f"estimate {label}: particle count", 0.93 * real <= guess <= 1.8 * real, f"{guess:.0f} for {real}")
-    scene, obj = new_emitter(72, **{"Render As": 2, "Voxel Size": 0.02, "Use Size Curve": False})
-    play(scene, 72)
-    real = len(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.polygons)
-    guess = emitter.liquid_cost(obj)
-    check("estimate: faces", 0.9 * real < guess < 2 * real, f"{guess:.0f} for {real}")
-
-    import time
-    scene, obj = new_emitter(24, **{"Render As": 2})
-    play(scene)
-    check("normal liquid is computed", shown(obj) == "liquid" and emitter.level(emitter.liquid_cost(obj)) == "Light")
-    t = time.perf_counter()
-    emitter.set_inputs(obj, **{"Voxel Size": 0.001})
-    bpy.context.view_layer.update()
-    check("dangerous: points, at once", shown(obj) == "points" and time.perf_counter() - t < 1 and emitter.is_blocked(obj), f"{time.perf_counter() - t:.2f} s")
-    check("dangerous: level", emitter.level(emitter.liquid_cost(obj)) == "Dangerous", f"{emitter.liquid_cost(obj) / 1e6:.0f} M faces")
-    check("curvature is off by default", emitter.value(obj, "Curvature Smooth") == 0.0)
-    emitter.set_inputs(obj, **{"Curvature Smooth": 1.0})
-    slow = emitter.seconds(obj, 1e6)
-    emitter.set_inputs(obj, **{"Curvature Smooth": 0.0})
-    check("estimate: curvature takes longer", slow > emitter.seconds(obj, 1e6) > 0)
-    emitter.set_inputs(obj, **{"Curvature Smooth": 1.0})
-    select(obj)
-    try:
-        run("Bad", mode='FLUID')
-        check("dangerous: bake refuses", False)
-    except bake.BakeError as ex:
-        check("dangerous: bake refuses", "Compute Anyway" in str(ex))
-
-    # Just past the limit, light enough to really compute here because only a few frames have passed.
-    emitter.set_inputs(obj, **{"Voxel Size": 0.0055})
-    bpy.context.view_layer.update()
-    check("past the limit: blocked", shown(obj) == "points", f"{emitter.liquid_cost(obj) / 1e6:.2f} M")
-    check("compute anyway", bpy.ops.advanced_vat.compute_anyway() == {'FINISHED'})
-    bpy.context.view_layer.update()
-    check("compute anyway: liquid", shown(obj) == "liquid" and not emitter.is_blocked(obj))
-    emitter.set_inputs(obj, **{"Voxel Size": 0.004})
-    bpy.context.view_layer.update()
-    check("heavier than approved: blocked again", shown(obj) == "points" and emitter.is_blocked(obj))
-    emitter.set_inputs(obj, **{"Voxel Size": 0.0055})
-    bpy.ops.advanced_vat.protect_again()
-    bpy.context.view_layer.update()
-    check("protect again", shown(obj) == "points")
-
-    # Panel and nodes have to agree right around the limit.
-    agree = True
-    for voxel in np.linspace(0.0055, 0.0061, 9):
-        emitter.set_inputs(obj, **{"Voxel Size": float(voxel)})
-        bpy.context.view_layer.update()
-        agree &= (shown(obj) == "points") == emitter.is_blocked(obj)
-    check("panel and nodes agree", agree)
-
-    # Keyframes can make it heavy half way through.
-    emitter.set_inputs(obj, **{"Voxel Size": 0.07})
-    mod = emitter.modifier(obj)
-    path = f'["{emitter.identifiers(mod)["Voxel Size"]}"]'
-    for frame, voxel in ((1, 0.07), (10, 0.07), (12, 0.001)):
-        emitter.set_inputs(obj, **{"Voxel Size": voxel})
-        mod.keyframe_insert(path, frame=frame)
-    scene.frame_set(1)
-    try:
-        run("Bad", mode='FLUID')
-        check("keyframed danger: bake refuses", False)
-    except bake.BakeError as ex:
-        check("keyframed danger: bake refuses", "Compute Anyway" in str(ex))
-
-
-def test_gizmo():
-    from advanced_vat import gizmo
-    placed = {"Rate": 0.0, "Burst Count": 4000, "Speed Min": 0.0, "Speed Max": 0.0}
-    for index, extra in ((0, {"Radius": 0.7}), (1, {"Radius": 1.3}), (2, {"Radius": 0.9}), (0, {"Radius": 0.7, "Arc": 70.0}),
-                         (1, {"Radius": 1.3, "Arc": 200.0, "Radius Thickness": 0.4}), (2, {"Radius": 0.9, "Arc": 120.0}), (3, {"Box Size": (1.0, 2.0, 3.0)})):
-        name = emitter.SHAPES[index][1]
-        scene, obj = new_emitter(2, **{**PLAIN, **placed, "Shape": index, **extra})
-        obj.location, obj.rotation_euler = (1, 2, 3), (0.3, 0.5, 0.9)
-        born = simulate(scene, obj)[2]["position"]
-        lines = np.array(gizmo.world_lines(obj, bpy.context.evaluated_depsgraph_get()))
-        inverse = np.linalg.inv(np.array(obj.matrix_world))
-        born, lines = (p @ inverse[:3, :3].T + inverse[:3, 3] for p in (born, lines))
-        if index == 0:
-            lines = lines[np.abs(lines[:, 2]) < 1e-4]  # particles start on the lower disc
-        if index == 3:
-            lines = lines[np.abs(lines[:, 2]) < 1.5001]  # without the arrow
-        error = max(np.abs(born.min(0) - lines.min(0)).max(), np.abs(born.max(0) - lines.max(0)).max())
-        check(f"outline {name}, arc {extra.get('Arc', 360.0):.0f}: encloses the particles exactly", error < 0.06, f"off by {error:.3f}")
-    # The side lines of the cone are the paths of its outermost particles.
-    scene, obj = new_emitter(2, **{**PLAIN, "Rate": 0.0, "Burst Count": 4000, "Radius": 0.5, "Angle": 30.0, "Radius Thickness": 0.0})
-    v = simulate(scene, obj)[2]["velocity"][0]
-    lines = np.array(gizmo.shape_lines('CONE', 0.5, 30.0, 0.0, (1, 1, 1)))
-    side = next(b - a for a, b in lines.reshape(-1, 2, 3) if abs(a[2] - b[2]) > 0.1)
-    check("outline Cone: angle", abs(side[2] / np.linalg.norm(side) - v[2] / np.linalg.norm(v)) < 1e-3)
-    bpy.ops.mesh.primitive_monkey_add(location=(4, 0, 0))
-    source = bpy.context.object
-    emitter.set_inputs(obj, **{"Shape": 4, "Shape Object": source})
-    lines = np.array(gizmo.world_lines(obj, bpy.context.evaluated_depsgraph_get()))
-    check("outline Mesh Surface: around the source", abs(lines[:, 0].mean() - 4) < 0.5, f"{len(lines) // 2} edges")
-    emitter.set_inputs(obj, **{"Shape Object": None})
-    check("outline Mesh Surface: nothing chosen", gizmo.world_lines(obj, bpy.context.evaluated_depsgraph_get()) == [])
-
-
-def test_look():
-    from advanced_vat import look
-    from mathutils import Euler
-
-    def rendered(scene, name):
-        scene.render.engine, scene.cycles.samples, scene.cycles.use_denoising = 'CYCLES', 16, False
-        scene.cycles.transparent_max_bounces = 64  # the default 8 turns piles of transparent particles black
-        scene.render.resolution_x, scene.render.resolution_y, scene.render.film_transparent = 160, 120, True
-        scene.render.filepath = os.path.join(OUT, name + ".png")
-        scene.render.image_settings.color_mode = 'RGBA'
-        bpy.ops.render.render(write_still=True)
-        return load(OUT, name + ".png")
-
-    # Color and alpha reach the picture, for every kind of particle.
-    for kind in ('POINTS', 'SURFACE'):
-        scene, obj = new_emitter(12, 'BURST', **{"Burst Count": 60, "Size Min": 0.5, "Size Max": 0.5, "Speed Min": 1.0, "Speed Max": 2.0,
-                                                 "Use Color Ramp": True, "Use Size Curve": False})
-        obj.advanced_vat_render = kind
-        camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
-        camera.location, camera.rotation_euler = (0, -8, 0), (np.pi / 2, 0, 0)
-        light = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", 'SUN'))
-        light.rotation_euler, light.data.energy = (0.9, 0, 0), 4
-        for o in (camera, light):
-            scene.collection.objects.link(o)
-        scene.camera = camera
-        for frame in range(1, 13):
-            scene.frame_set(frame)
-        ramp = emitter.modifier(obj).node_group.nodes["Color Ramp"].color_ramp.elements
-        cover = {}
-        for alpha in (1.0, 0.4, 0.0):
-            for e in ramp:
-                e.color = (1.0, 0.05, 0.05, alpha)
-            image = rendered(scene, f"look_{kind}_{alpha}")
-            cover[alpha] = image[..., 3].sum()
-            if alpha == 1.0:
-                seen = image[image[..., 3] > 0.5]
-                check(f"{kind}: color shows", len(seen) > 50 and seen[:, 0].mean() > seen[:, 1].mean() * 2, str(seen.mean(0).round(2)))
-        check(f"{kind}: alpha fades", cover[0.0] < 1 < cover[0.4] < cover[1.0] * 0.9, str({k: round(float(v)) for k, v in cover.items()}))
-
-    # The user's material is never replaced.
-    scene, obj = new_emitter(3)
-    mine = bpy.data.materials.new("Mine")
-    emitter.set_inputs(obj, Material=mine)
-    emitter.match_material(obj)
-    check("own material is kept", emitter.value(obj, "Material") == mine)
-
-
-def test_playback():
-    from advanced_vat import playback
-    state = playback._state
-
-    def settle(limit=60):
-        """Let the clock run until nothing is left to replay. Returns the number of replays started."""
-        started, original = [], playback.replay
-        playback.replay = lambda scene: (started.append(1), original(scene))
-        try:
-            for _ in range(limit):
-                bpy.context.view_layer.update()
-                playback.tick()
-                if state.changed is None and not playback.is_replaying():
-                    bpy.context.view_layer.update()
-                    if not state.dirty:
-                        break
-                time.sleep(0.01)
-        finally:
-            playback.replay = original
-        return len(started)
-
-    def look(obj):
-        return playback.stats(bpy.context, obj)
-
-    def cloud(obj):
-        for i in bpy.context.evaluated_depsgraph_get().object_instances:
-            if i.object.type == 'POINTCLOUD' and i.parent and i.parent.original == obj:
-                p = np.empty(len(i.object.data.points) * 3, np.float32)
-                i.object.data.points.foreach_get("co", p)
-                matrix = np.array(i.matrix_world)
-                return p.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
-
-    def from_start(scene, frame):
-        for f in range(1, frame + 1):
-            scene.frame_set(f)
-
-    def fresh(**values):
-        scene, obj = new_emitter(60, **values)
-        playback._on_load()
-        from_start(scene, 40)
-        settle()
-        return scene, obj
-
-    # Resimulate: the same particles as playing from the start, on the same frame.
-    scene, obj = fresh()
-    before = cloud(obj)
-    emitter.set_inputs(obj, **{"Speed Min": 9.0, "Speed Max": 9.0, "Rate": 90.0})
-    count = settle()
-    after = cloud(obj)
-    from_start(scene, 40)
-    check("resimulate: equals playing from the start", count == 1 and scene.frame_current == 40 and len(after) != len(before)
-          and np.array_equal(after, cloud(obj)), f"{count} replays, {len(before)} -> {len(after)} particles")
-    points = emitter.modifier(obj).node_group.nodes["Speed Curve"].mapping
-    emitter.set_inputs(obj, **{"Use Speed Curve": True})
-    settle()
-    before = cloud(obj)
-    points.curves[0].points[1].location = (1.0, 0.9)
-    points.update()
-    emitter.modifier(obj).node_group.update_tag()
-    check("resimulate: speed curve", settle() == 1 and not np.allclose(before, cloud(obj)))
-    obj.location.x = 3
-    check("resimulate: moved emitter", settle() == 1 and cloud(obj)[:, 0].mean() > 2)
-    emitter.set_inputs(obj, **{"Voxel Size": 0.2, "Use Color Ramp": True, "Use Size Curve": False})
-    check("resimulate: looks need no replay", settle() == 0)
-    scene.advanced_vat.resimulate = False
-    settle()
-    emitter.set_inputs(obj, Gravity=-1.0)
-    off = settle()
-    scene.advanced_vat.resimulate = True
-    check("resimulate: off waits, on catches up", off == 0 and settle() == 1)
-
-    # Animated values change on every frame. That must not start replays, new keyframes must.
-    scene, obj = new_emitter(60)
-    mod = emitter.modifier(obj)
-    path = f'["{emitter.identifiers(mod)["Rate"]}"]'
-    for frame, rate in ((1, 10.0), (60, 200.0)):
-        mod[emitter.identifiers(mod)["Rate"]] = rate
-        mod.keyframe_insert(path, frame=frame)
-        obj.location.x = frame / 20
-        obj.keyframe_insert("location", frame=frame)
-    playback._on_load()
-    from_start(scene, 20)
-    settle()
-    replays = 0
-    for frame in range(21, 41):
-        scene.frame_set(frame)
-        state.dirty = True
-        replays += settle()
-    check("resimulate: animation does not trigger it", replays == 0, f"{replays} replays")
-    obj.animation_data.action.fcurves[0].keyframe_points[1].co.y += 50
-    state.dirty = True
-    check("resimulate: an edited keyframe does", settle() == 1)
-
-    # Liquids: only the last frame is wrapped, with the same result.
-    scene, obj = fresh(**{"Render As": 2, "Voxel Size": 0.04})
-    start = time.perf_counter()
-    from_start(scene, 40)
-    emitter.set_inputs(obj, Seed=5)
-    settle()
-    vertices = evaluated_points(obj)
-    numbers = look(obj)
-    start = time.perf_counter()
-    emitter.set_inputs(obj, Seed=6)
-    settle()
-    fast = time.perf_counter() - start
-    emitter.set_inputs(obj, Seed=5)
-    settle()
-    scene.advanced_vat.resimulate = False
-    scene.frame_set(1)
-    emitter.set_inputs(obj, Seed=6)
-    start = time.perf_counter()
-    from_start(scene, 40)
-    slow = time.perf_counter() - start
-    emitter.set_inputs(obj, Seed=5)
-    from_start(scene, 40)
-    check("liquid: same surface as playing", len(vertices) > 1000 and vertices.shape == evaluated_points(obj).shape
-          and np.allclose(vertices, evaluated_points(obj)), f"{len(vertices)} vertices, replay {fast:.2f} s, playing {slow:.2f} s")
-    obj.advanced_vat_render = 'POINTS'
-    bpy.context.view_layer.update()
-    dots = look(obj)
-    check("stats: liquid and points agree", numbers.count == dots.count > 100 and abs(numbers.fastest - dots.fastest) < 1e-3, str(dots[:3]))
-    obj.advanced_vat_render = 'MESH'
-    emitter.set_inputs(obj, **{"Mesh Object": bpy.data.objects.new("Bit", bpy.data.meshes.new_from_object(cube_object()))})
-    bpy.context.view_layer.update()
-    check("stats: mesh copies are counted", look(obj).count == dots.count, str(look(obj)[:3]))
-    scene.advanced_vat.show_bounds = True
-    spans = []
-    for kind in ('POINTS', 'SURFACE', 'MESH'):
-        obj.advanced_vat_render = kind
-        bpy.context.view_layer.update()
-        spans.append(np.ptp(look(obj).bounds, axis=0))
-    check("bounds: all three kinds agree", np.ptp(spans, axis=0).max() < 0.35, str(np.round(spans, 2).tolist()))
-
-    # Transport.
-    scene, obj = fresh()
-    settings = scene.advanced_vat
-    settings.playback_time = 20 / 24
-    there = cloud(obj)
-    from_start(scene, 21)
-    check("seek back", scene.frame_current == 21 and np.array_equal(there, cloud(obj)))
-    playback.stop(scene)
-    settings.playback_time = 50 / 24
-    there = cloud(obj)
-    from_start(scene, 51)
-    check("seek ahead", scene.frame_current == 51 and np.array_equal(there, cloud(obj)) and abs(settings.playback_time - 50 / 24) < 1e-4)
-    # Dragging the time shows stored frames, and never outdated ones.
-    def truth(frames):
-        """The particles on these frames when everything is computed again from the start."""
-        emitter.modifier(obj).node_group.update_tag()
-        emitter.set_inputs(obj, Seed=emitter.value(obj, "Seed"))
-        bpy.context.view_layer.update()
-        scene.frame_set(1)
-        out = {}
-        for f in range(1, max(frames) + 1):
-            scene.frame_set(f)
-            if f in frames:
-                out[f] = cloud(obj)
-        return out
-
-    def matches(label, prepare, visits=(48, 30, 12, 40, 5, 55), quick=False):
-        prepare()
-        got, stepped = {}, []
-        count = lambda s, d=None: stepped.append(s.frame_current)
-        bpy.app.handlers.frame_change_post.append(count)
-        for f in visits:
-            settings.playback_time = (f - 1) / 24
-            while playback.is_replaying():
-                playback.tick()
-            got[f] = cloud(obj)
-        bpy.app.handlers.frame_change_post.remove(count)
-        good = truth(visits)
-        ok = all(np.array_equal(got[f], good[f]) for f in visits)
-        check(f"drag time, {label}", ok and (not quick or len(stepped) == len(visits)),
-              f"{len(stepped)} frames set for {len(visits)} visits")
-        playback._on_load()
-        playback.stop(scene)
-
-    def play_to(frame):
-        playback.stop(scene)
-        settings.playback_time = (frame - 1) / 24
-        while playback.is_replaying():  # in slices, when the computer is busy
-            playback.tick()
-
-    collider = cube_object()
-    collider.scale, collider.location = (4, 4, 0.2), (0, 0, -0.5)
-    walls = bpy.data.collections.new("Walls")
-    walls.objects.link(collider)
-    emitter.set_inputs(obj, **{"Use Collision": True, "Colliders": walls})
-    settle()
-
-    def deform():
-        for v in collider.data.vertices:
-            v.co.z += 2.0
-        collider.data.update()
-        bpy.context.view_layer.update()
-
-    def parent():
-        obj.parent = holder = bpy.data.objects.new("Holder", None)
-        scene.collection.objects.link(holder)
-        play_to(58)
-        settle()
-        holder.location.x = 2
-        bpy.context.view_layer.update()
-
-    def off(then):
-        settings.resimulate = False
-        play_to(58)
-        settle()
-        then()
-
-    def preview():
-        scene.use_preview_range, scene.frame_preview_start, scene.frame_preview_end = True, 5, 58
-        play_to(58)
-
-    matches("played before", lambda: play_to(58), quick=True)
-    matches("nothing played", lambda: None)
-    matches("timeline jumped ahead", lambda: (play_to(20), scene.frame_set(45)))
-    matches("jumped, then played on", lambda: (play_to(20), scene.frame_set(45), scene.frame_set(46), scene.frame_set(47)))
-    matches("jumped, then looped", lambda: (play_to(20), scene.frame_set(45), from_start(scene, 50)))
-    matches("back to the first frame", lambda: (play_to(58), emitter.set_inputs(obj, **{"Voxel Size": 0.3}), scene.frame_set(1)))
-    matches("setting changed just now", lambda: (play_to(58), emitter.set_inputs(obj, **{"Speed Max": 8.0})))
-    matches("resimulate off", lambda: off(lambda: emitter.set_inputs(obj, **{"Speed Max": 6.0})))
-    matches("collider mesh edited", lambda: off(deform))
-    matches("collider moved", lambda: off(lambda: setattr(collider, "location", (0, 0, -1.5))))
-    matches("parent moved", lambda: parent())
-    settings.resimulate = True
-    matches("render in between", lambda: (play_to(30), rendered_frame(scene, 40)))
-    matches("preview range", preview)
-    scene.use_preview_range = False
-    play_to(30)
-    settle()
-    deform()
-    check("resimulate: edited collider", settle() == 1)
-    play_to(50)
-    obj.advanced_vat_render = 'SURFACE'
-    settings.playback_time = 1.0
-    seen = evaluated_points(obj)
-    truth([25])
-    check("drag time, liquid", len(seen) > 100 and np.array_equal(seen, evaluated_points(obj)))
-    obj.advanced_vat_render = 'POINTS'
-
-    for speed in (0.5, 2.0):
-        settings.playback_speed = speed
-        playback.restart(scene)
-        begin, frames = time.perf_counter(), 0
-        last = scene.frame_current
-        while time.perf_counter() - begin < 1.0:
-            time.sleep(min(playback.tick(), 0.05))
-            frames += (scene.frame_current - last) % 60
-            last = scene.frame_current
-        check(f"speed {speed}: frames per second", abs(frames - 24 * speed) < 3 + speed, str(frames))
-    playback.stop(scene)
-    check("stop: first frame", scene.frame_current == 1 and not playback.is_playing())
-
-    # Show Only Selected gives back what it hid, and leaves alone what the user hid.
-    scene, first = fresh()
-    others = [emitter.create(bpy.context) for _ in range(2)]
-    others[1].hide_set(True)
-    select(first)
-    scene.advanced_vat.only_selected = True
-    settle()
-    hidden = [o.hide_get() for o in (first, *others)]
-    first.select_set(False)
-    bpy.context.view_layer.objects.active = others[0]
-    settle()
-    swapped = [o.hide_get() for o in (first, *others)]
-    scene.advanced_vat.only_selected = False
-    settle()
-    check("only selected", hidden == [False, True, True] and swapped == [True, False, True]
-          and [o.hide_get() for o in (first, *others)] == [False, False, True], f"{hidden} {swapped}")
-    check("shown again: simulated", len(cloud(first)) == len(cloud(others[0])) > 100)
-
-    # The clock keeps out of a bake.
-    scene.frame_set(30)
-    bpy.context.window_manager.advanced_vat_progress = 0.5
-    emitter.set_inputs(first, Seed=9)
-    playback.play()
-    settled = settle(5)
-    check("idle while baking", settled == 0 and scene.frame_current == 30)
-    bpy.context.window_manager.advanced_vat_progress = -1.0
-
-
-def rendered_frame(scene, frame):
-    camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
-    scene.collection.objects.link(camera)
-    scene.camera, scene.render.engine, scene.cycles.samples = camera, 'CYCLES', 1
-    scene.render.resolution_x = scene.render.resolution_y = 16
-    scene.render.filepath, scene.frame_end = os.path.join(OUT, "between_"), frame
-    begin, scene.frame_start = scene.frame_start, frame - 1
-    bpy.ops.render.render(animation=True)
-    scene.frame_start, scene.frame_end = begin, 60
-
-
-def cube_object():
-    bpy.ops.mesh.primitive_cube_add(size=1)
-    return bpy.context.object
-
-
-def evaluated_points(obj):
-    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
-    out = np.empty(len(mesh.vertices) * 3, np.float32)
-    mesh.vertices.foreach_get("co", out)
-    return out.reshape(-1, 3)
-
-
-def test_smooth():
-    """The curvature step takes away thin tips and leaves the rest of the liquid alone."""
-    from mathutils.bvhtree import BVHTree
-
-    def shape(**values):
-        emitter.set_inputs(obj, **values)
-        bpy.context.view_layer.update()
-        geo = sampler.sample_geometry(bpy.context, [obj], True)
-        points, tris = geo["points"], geo["tris"]
-        corners = points[tris]
-        cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-        area = np.linalg.norm(cross, axis=1) / 2
-        volume = np.einsum("ij,ij->", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6
-        tree = BVHTree.FromPolygons(points.tolist(), tris.tolist())
-        needles = 0.0  # area of the surface where the liquid is thinner than a third of a voxel
-        for middle, inward, a in zip(corners.mean(1), -sampler.normalize(cross), area):
-            if a > 1e-9 and tree.ray_cast(middle + inward * 1e-4, inward, voxel / 3)[0] is not None:
-                needles += a
-        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
-        return volume, needles / area.sum(), points, [tuple(p.vertices) for p in mesh.polygons]
-
-    voxel = 0.05
-    for preset, radius, adaptivity in (('FOUNTAIN', 1.0, 0.0), ('FOUNTAIN', 3.0, 0.95), ('DRIFT', 1.0, 0.5), ('DRIFT', 1.25, 0.95), ('DRIFT', 1.5, 0.95)):
-        scene, obj = new_emitter(24, preset, **{"Render As": 2, "Voxel Size": voxel, "Threshold": 0.26, "Surface Radius": radius,
-                                                "Adaptivity": adaptivity, "Smooth Iterations": 12})
-        for frame in range(1, 21):
-            scene.frame_set(frame)
-        plain = shape(**{"Curvature Smooth": 0.0})
-        usual = shape(**{"Curvature Smooth": 1.0})
-        full = shape(**{"Curvature Size": 1.0})
-        label = f"curvature {preset} radius {radius}, adaptivity {adaptivity}"
-        if (preset, radius) != ('FOUNTAIN', 1.0):  # droplets smaller than a voxel are thin, but round
-            # Webs that are thin all over are left alone on purpose. Radius 1 has loose tips and shards.
-            most = 0.75 if (preset, radius) == ('DRIFT', 1.0) else 1.0
-            check(f"{label}: fewer needles", full[1] <= max(plain[1] * most, 0.01), f"{plain[1]:.1%} of the surface before, {full[1]:.1%} after")
-        check(f"{label}: nothing comes apart", plain[3] == full[3], f"{len(full[3])} faces")
-        check(f"{label}: volume", full[0] > 0.7 * plain[0] and usual[0] > 0.75 * plain[0],
-              f"{usual[0] / plain[0]:.0%}, size 1: {full[0] / plain[0]:.0%}")
-        check(f"{label}: finite", bool(np.isfinite(full[2]).all()))
-
-
-def test_dissolve():
-    """The pattern takes particles away before they are wrapped."""
-    from advanced_vat import playback
-
-    def left(**values):
-        emitter.set_inputs(obj, **values)
-        bpy.context.view_layer.update()
-        c = cloud(obj)
-        return dict(zip(c["id"].tolist(), c["size"].tolist())) if len(c["id"]) else {}
-
-    def liquid():
-        bpy.context.view_layer.update()
-        geo = sampler.sample_geometry(bpy.context, [obj], True)
-        if geo is None or not len(geo["tris"]):
-            return 0.0
-        a, b, c = geo["points"][geo["tris"]].transpose(1, 0, 2)
-        return float(np.einsum("ij,ij->", a, np.cross(b, c)) / 6)
-
-    scene, obj = new_emitter(60, **{"Rate": 1000.0, "Speed Min": 3.0})
-    for frame in range(1, 41):
-        scene.frame_set(frame)
-    whole = left()
-    for pattern in (0, 1):
-        for follow in (0, 1):
-            label = f"dissolve {emitter.PATTERNS[pattern][1]}, {emitter.FOLLOWS[follow][1]}"
-            values = {"Use Dissolve": True, "Dissolve Pattern": pattern, "Dissolve Follow": follow, "Dissolve by Age": 0.0}
-            ends = True
-            for edge, soft in ((0.5, 0.2), (0.0, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.3, 0.0)):
-                values.update({"Dissolve Edge": edge, "Dissolve Softness": soft})
-                ends &= left(**values, **{"Dissolve Strength": 1.0}) == whole and not left(**{"Dissolve Strength": -1.0})
-            check(f"{label}: 1 keeps all, -1 nothing", ends)
-            values.update({"Dissolve Edge": 0.5, "Dissolve Softness": 0.2})
-            steps = [left(**values, **{"Dissolve Strength": float(s)}) for s in np.linspace(-1, 1, 21)]
-            check(f"{label}: only grows with strength", all(k in b and b[k] >= v - 1e-6 for a, b in zip(steps, steps[1:]) for k, v in a.items()))
-            total = np.array([sum(s.values()) for s in steps]) / sum(whole.values())
-            check(f"{label}: gradual", np.diff(total).max() < 0.25 and 0.25 < total[10] < 0.75, f"half way {total[10]:.0%} left")
-    hard = left(**{"Dissolve Follow": 0, "Dissolve Pattern": 0, "Dissolve Strength": 0.0, "Dissolve Softness": 0.0})
-    partly = sum(abs(v - whole[k]) > 1e-6 for k, v in hard.items())
-    check("dissolve: hard edge", partly <= len(hard) * 0.005 and 0 < len(hard) < len(whole), f"{partly} of {len(hard)} in between")
-    old = left(**{"Dissolve by Age": 1.0, "Dissolve Strength": 1.0})
-    emitter.set_inputs(obj, **{"Use Dissolve": False})
-    bpy.context.view_layer.update()
-    c = cloud(obj)
-    part = dict(zip(c["id"].tolist(), (c["age"] / c["lifetime"]).tolist()))
-    check("dissolve by age: young stay, old go", all(k in old for k, v in part.items() if v < 0.2) and not any(part[k] > 0.8 for k in old))
-
-    # On the water the pattern has to stick: whoever is left stays until its life ends, and nobody comes back.
-    emitter.set_inputs(obj, **{"Use Dissolve": True, "Dissolve by Age": 0.0, "Dissolve Strength": 0.0, "Dissolve Softness": 0.0})
-    frames = []
-    for frame in range(1, 41):
-        scene.frame_set(frame)
-        frames.append(set(cloud(obj)["id"].tolist()))
-    seen, back, newest = set(), 0, -1
-    for a, b in zip(frames, frames[1:]):
-        seen, newest = seen | a, max(a | {newest})
-        back += len({i for i in b - a if i <= newest})
-    check("dissolve: the pattern sticks to the water", back == 0 and len(seen) > 100, f"{back} of {len(seen)} came back")
-
-    # The liquid itself fades without jumps, however small the particles get.
-    emitter.set_inputs(obj, **{"Render As": 2, "Dissolve Softness": 0.2})
-    amounts = []
-    for s in np.linspace(1, -1, 41):
-        emitter.set_inputs(obj, **{"Dissolve Strength": float(s)})
-        amounts.append(liquid())
-    amounts = np.array(amounts) / amounts[0]
-    check("dissolve: the liquid fades", amounts[-1] == 0 and np.diff(amounts).max() < 0.02 and -np.diff(amounts).min() < 0.15,
-          " ".join(f"{v:.2f}" for v in amounts[::4]))
-    check("dissolve: changes need no replay", {"Use Dissolve", "Dissolve Strength", "Pattern Size"} <= playback.LOOK)
-
-    # Baked with a keyframed strength, down to empty frames at the end.
-    scene, obj = new_emitter(24, **{"Render As": 2, "Use Dissolve": True})
-    mod = emitter.modifier(obj)
-    path = f'["{emitter.identifiers(mod)["Dissolve Strength"]}"]'
-    for frame, strength in ((12, 1.0), (22, -1.0)):
-        emitter.set_inputs(obj, **{"Dissolve Strength": strength})
-        mod.keyframe_insert(path, frame=frame)
-    select(obj)
-    outcome = run("FluidDissolve", mode='FLUID', engine='UNITY', precision='PNG16')
-    check_fluid("FluidDissolve", obj, outcome, 1 / 60000, preview_tolerance=5e-4)
-
-
-def test_names():
-    """A bake called like the particles must not be taken for a particle system."""
-    from advanced_vat import playback
-    scene, obj = new_emitter(12, **{"Render As": 2})
-    select(obj)
-    preview = run("Particles_Drift", mode='FLUID', engine='UNITY', precision='PNG16')["object"]
-    tree = next(m.node_group for m in preview.modifiers if m.type == 'NODES')
-    check("names: new previews have a name of their own", not tree.name.startswith(emitter.GROUP), tree.name)
-    tree.name = "AVAT Particles_Drift"  # what 0.6.2 and earlier made
-    path = os.path.join(OUT, "names.blend")
-    bpy.ops.wm.save_as_mainfile(filepath=path)
-    bpy.ops.wm.open_mainfile(filepath=path)
-    scene, layer = bpy.context.scene, bpy.context.view_layer
-    preview = next(o for o in bpy.data.objects if o.get("advanced_vat_preview"))
-    check("names: only the emitter counts", emitter.modifier(preview) is None and len(playback.systems(scene)) == 1)
-    emitter.upgrade_trees()
-    for active in (preview, playback.systems(scene)[0]):
-        layer.objects.active = active
-        active.update_tag()
-        layer.update()
-        playback._turn()
-    playback.restart(scene)
-    end = time.time() + 5
-    while scene.frame_current < 5 and time.time() < end:
-        playback.tick()
-        time.sleep(0.01)
-    check("names: restart plays", scene.frame_current >= 5, f"frame {scene.frame_current}")
-    playback.pause()
-
-    original, playback._turn = playback._turn, lambda: 1 / 0
-    try:
-        wait = playback.tick()
-    finally:
-        playback._turn = original
-    check("names: an error does not stop the clock", wait is not None and playback.tick() is not None)
-
-
-def test_old_file():
-    """AVAT_OLD: a file saved with 0.2.0 or 0.2.1 holding a liquid particle object with a keyframe."""
-    path = os.environ.get("AVAT_OLD")
-    if not path:
-        print("    skipped, AVAT_OLD is not set")
-        return
-    bpy.ops.wm.open_mainfile(filepath=path)
-    obj = next(o for o in bpy.data.objects if emitter.modifier(o))
-    check("old file: values and keyframes survive", abs(emitter.value(obj, "Rate") - 300) < 1e-3 and obj.animation_data is not None
-          and any(emitter.identifiers(emitter.modifier(obj))["Gravity"] in c.data_path for c in obj.animation_data.action.fcurves))
-    ramp = [(round(e.position, 2), tuple(np.round(e.color, 2))) for e in emitter.modifier(obj).node_group.nodes["Color Ramp"].color_ramp.elements]
-    curve = [tuple(np.round(p.location, 2)) for p in emitter.modifier(obj).node_group.nodes["Size Curve"].mapping.curves[0].points]
-    check("old file: curves survive", ramp == [(0.0, (0.6, 0.9, 1.0, 1.0)), (0.3, (0.0, 0.0, 1.0, 0.0)), (0.7, (1.0, 0.0, 0.0, 0.5))]
-          and curve == [(0.0, 1.0), (0.3, 0.25), (0.6, 0.9), (1.0, 0.0)], str(curve))
-    check("old file: billboards are gone", emitter.value(obj, "Render As") <= 2 and "Random Roll" not in emitter.identifiers(emitter.modifier(obj))
-          and "AVAT View" not in bpy.data.objects and (emitter.value(obj, "Material") is None
-          or emitter.value(obj, "Material").get("avat_particles") == 'SURFACE'))
-    check("old file: gets the guard", emitter.APPROVED in emitter.identifiers(emitter.modifier(obj)))
-    check("old file: gets the curvature step, turned off", emitter.value(obj, "Curvature Smooth") == 0.0 and abs(emitter.value(obj, "Curvature Size") - 0.4) < 1e-6)
-    check("old file: dissolve is off, with useful settings", not emitter.value(obj, "Use Dissolve") and all(
-        abs(emitter.value(obj, n) - d) < 1e-6 for n, _, d, *_ in emitter.MODULES["Dissolve"][1]))
-    nodes = len(emitter.modifier(obj).node_group.nodes)
-    emitter.upgrade_trees()
-    check("old file: upgraded once", nodes == len(emitter.modifier(obj).node_group.nodes))
-    emitter.set_inputs(obj, **{"Render As": 2})
-    for frame in range(1, 8):
-        bpy.context.scene.frame_set(frame)
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    check("old file: liquid still works", len(obj.evaluated_get(depsgraph).data.polygons) > 100)
-    emitter.set_inputs(obj, **{"Voxel Size": 0.001})
-    bpy.context.view_layer.update()
-    check("old file: danger is blocked", emitter.shows_points(obj, bpy.context.evaluated_depsgraph_get()))
-
-
-def test_emitter_speed():
-    import time
-    for amount in (10000, 100000):
-        scene, obj = new_emitter(20, 'DRIFT', **{"Rate": 0.0, "Burst Count": amount, "Max Particles": amount})
-        scene.frame_set(1)
-        scene.frame_set(2)
-        t = time.perf_counter()
-        for frame in range(3, 21):
-            scene.frame_set(frame)
-        ms = (time.perf_counter() - t) / 18 * 1000
-        check(f"speed: {amount:,} particles with noise", ms < (100 if amount == 10000 else 500), f"{ms:.1f} ms per frame")
 
 
 try:

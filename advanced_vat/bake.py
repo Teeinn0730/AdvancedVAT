@@ -8,11 +8,9 @@ import re
 import bpy
 import numpy as np
 
-from . import emitter, encode, export, image_io, preview, sampler, ssdr
+from . import encode, export, image_io, preview, sampler, ssdr
 from .sampler import BakeError
 
-TOO_HEAVY = ("{} is too heavy and shows points instead of liquid. "
-             "Raise Voxel Size, or press Compute Anyway in the Particle System panel")
 MODE_FLUID, MODE_RIGID, MODE_SOFT, MODE_BONE = 'FLUID', 'RIGID', 'SOFT', 'BONE'
 
 
@@ -29,12 +27,6 @@ def find_targets(context, settings):
     if settings.mode == MODE_RIGID:
         objects = [o for o in objects if o.type == 'MESH' and len(o.data.polygons)]
     objects = [o for o in objects if o.visible_get()]
-    for obj in objects:
-        if settings.mode != MODE_RIGID and emitter.modifier(obj) and emitter.value(obj, "Render As") == 0:
-            raise BakeError(f"{obj.name} shows points, which have no surface. "
-                            "Set Render As to Liquid Surface or Mesh in its Render module")
-        if settings.mode != MODE_RIGID and emitter.modifier(obj) and emitter.is_blocked(obj):
-            raise BakeError(TOO_HEAVY.format(obj.name))
     if not objects:
         raise BakeError("No visible target. Select the pieces, or choose a collection"
                         if settings.mode == MODE_RIGID else "No visible target object")
@@ -92,15 +84,24 @@ def _leftovers(folder, name, files):
     return [n for n in names if n not in files.values() and os.path.exists(os.path.join(folder, n))]
 
 
+def _check_points(context, targets, geo, warnings):
+    """Particle tools may show points on purpose, or instead of a surface that got too heavy. They cannot be baked."""
+    name = sampler.shown_as_points(context, targets)
+    if name is None:
+        return
+    text = f"{name} shows points, which have no surface"
+    if geo is None:
+        raise BakeError(f"{text}, on frame {context.scene.frame_current}. Make it output a mesh")
+    if not any(w.startswith(text) for w in warnings):
+        warnings.append(f"{text}, from frame {context.scene.frame_current}. They were left out")
+
+
 def _capture_fluid(context, settings, targets, warnings):
     frames, reduced = [], 0
-    liquids = [t for t in targets if emitter.modifier(t) and emitter.value(t, "Render As") == 2]
     for index in play(context, settings):
         if index is not None:
-            for liquid in liquids:  # keyframed settings can become too heavy on the way
-                if emitter.shows_points(liquid, context.evaluated_depsgraph_get()):
-                    raise BakeError(TOO_HEAVY.format(liquid.name))
             geo = sampler.sample_geometry(context, targets, settings.space == 'WORLD')
+            _check_points(context, targets, geo, warnings)
             if geo and settings.limit_triangles and len(geo["tris"]) > settings.max_triangles:
                 geo = sampler.decimate(context, geo, settings.max_triangles)
                 reduced += 1
@@ -284,6 +285,7 @@ def analyze(context, settings, outcome):
         for index in play(context, settings):
             if index is not None:
                 geo = sampler.sample_geometry(context, targets, True)
+                _check_points(context, targets, geo, [])
                 tris.append(len(geo["tris"]) if geo else 0)
                 points.append(len(geo["points"]) if geo else 0)
             yield

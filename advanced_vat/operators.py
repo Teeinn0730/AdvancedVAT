@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
 
-from . import bake, emitter, encode, playback
+from . import bake, encode
 from .sampler import BakeError
 
 
@@ -121,128 +121,6 @@ class AVAT_OT_analyze(_Stepped, bpy.types.Operator):
         self.report({'INFO'}, ", ".join(f"{name}: {value}" for name, value in rows[2:]))
 
 
-class AVAT_OT_add_particles(bpy.types.Operator):
-    bl_idname = "advanced_vat.add_particles"
-    bl_label = "Add Particle System"
-    bl_description = "Add a particle object at the 3D cursor"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    preset: bpy.props.EnumProperty(name="Preset", items=[(k, v[0], v[1]) for k, v in emitter.PRESETS.items()])
-
-    @classmethod
-    def poll(cls, context):
-        return context.mode == 'OBJECT'
-
-    def execute(self, context):
-        obj = emitter.create(context, self.preset)
-        for o in context.selected_objects:
-            o.select_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active = obj
-        return {'FINISHED'}
-
-
-class _OnParticles:
-    @classmethod
-    def poll(cls, context):
-        return context.mode == 'OBJECT' and emitter.modifier(context.active_object) is not None
-
-
-class AVAT_OT_restart(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.restart"
-    bl_label = "Restart"
-    bl_description = "Jump to the first frame and play, which applies changed settings to the whole simulation"
-
-    def execute(self, context):
-        playback.restart(context.scene)
-        return {'FINISHED'}
-
-
-class AVAT_OT_playback_value(bpy.types.Operator):
-    bl_idname = "advanced_vat.playback_value"
-    bl_label = "Type a Value"
-    bl_options = {'INTERNAL'}
-
-    name: bpy.props.StringProperty(options={'SKIP_SAVE'})
-
-    def invoke(self, context, event):
-        self.before = getattr(context.scene.advanced_vat, self.name)
-        return context.window_manager.invoke_props_dialog(self, width=240)
-
-    def cancel(self, context):
-        setattr(context.scene.advanced_vat, self.name, self.before)
-
-    def draw(self, context):
-        row = self.layout.row()
-        row.activate_init = True
-        row.prop(context.scene.advanced_vat, self.name)
-
-    def execute(self, context):
-        return {'FINISHED'}
-
-
-class AVAT_OT_particle_material(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.particle_material"
-    bl_label = "Add Color Material"
-    bl_description = "Particles have no material, so Color and Alpha are not visible. Add one that shows them"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        emitter.match_material(context.active_object)
-        return {'FINISHED'}
-
-
-class AVAT_OT_compute_anyway(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.compute_anyway"
-    bl_label = "Compute Anyway"
-    bl_description = ("Compute the liquid although it may freeze Blender. Save your file first. "
-                      "Making it heavier than it is now brings the protection back")
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        obj = context.active_object
-        # A little headroom for rounding between Python and the nodes.
-        emitter.set_inputs(obj, **{emitter.APPROVED: emitter.liquid_cost(obj) * 1.01})
-        return {'FINISHED'}
-
-
-class AVAT_OT_protect_again(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.protect_again"
-    bl_label = "Protect Again"
-    bl_description = "Withdraw Compute Anyway: show points whenever the liquid is dangerously heavy"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        emitter.set_inputs(context.active_object, **{emitter.APPROVED: 0.0})
-        return {'FINISHED'}
-
-
-class AVAT_OT_unique_particles(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.unique_particles"
-    bl_label = "Make Curves Unique"
-    bl_description = "This object shares its curves with a duplicate. Give it a copy of its own"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        mod = emitter.modifier(context.active_object)
-        mod.node_group = mod.node_group.copy()
-        return {'FINISHED'}
-
-
-class AVAT_OT_particles_to_vat(_OnParticles, bpy.types.Operator):
-    bl_idname = "advanced_vat.particles_to_vat"
-    bl_label = "Set Up Fluid VAT"
-    bl_description = "Point the VAT panels at this particle object. Then choose a directory and press Bake VAT"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        obj, s = context.active_object, context.scene.advanced_vat
-        obj.select_set(True)
-        s.mode, s.target, s.asset_name = 'FLUID', 'SELECTION', obj.name
-        self.report({'INFO'}, "Fluid VAT is set up. Press Bake VAT below")
-        return {'FINISHED'}
-
-
 class AVAT_OT_open_folder(bpy.types.Operator):
     bl_idname = "advanced_vat.open_folder"
     bl_label = "Open Output Folder"
@@ -252,5 +130,4 @@ class AVAT_OT_open_folder(bpy.types.Operator):
         return {'FINISHED'}
 
 
-classes = (AVAT_OT_bake, AVAT_OT_analyze, AVAT_OT_add_particles, AVAT_OT_restart, AVAT_OT_playback_value,
-           AVAT_OT_particle_material, AVAT_OT_compute_anyway, AVAT_OT_protect_again, AVAT_OT_unique_particles, AVAT_OT_particles_to_vat, AVAT_OT_open_folder)
+classes = (AVAT_OT_bake, AVAT_OT_analyze, AVAT_OT_open_folder)

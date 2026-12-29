@@ -2,7 +2,7 @@
 
 <img src="docs/unity_water.gif" width="800" alt="Unity 裡播放的流體 VAT 與透明水面">
 
-把 Blender 的流體、剛體、布料與角色動畫烘焙成頂點動畫貼圖（VAT），在 Unity URP 裡用 GPU 播放。對應 Houdini Labs VAT 3.0 的 Fluid / Rigid / Soft 模式，另外加上骨骼動畫貼圖（SSDR + BAT），並附一套類似 Unity Particle System 的粒子系統來製作流體。
+把 Blender 的流體、剛體、布料與角色動畫烘焙成頂點動畫貼圖（VAT），在 Unity URP 裡用 GPU 播放。對應 Houdini Labs VAT 3.0 的 Fluid / Rigid / Soft 模式，另外加上骨骼動畫貼圖（SSDR + BAT）。
 
 工作流程參考 [OpenVAT](https://github.com/sharpen3d/openvat)（Luke Stilson，GPL-3.0），本外掛同樣採 GPL-3.0-or-later，可與 OpenVAT 並存。
 
@@ -13,171 +13,20 @@
 | **Soft** | 布料、軟體 | 每個頂點的位移 |
 | **Bone** | 布料、軟體、角色 | 少數骨骼的位置與旋轉 |
 
-**目錄**：[安裝](#安裝)｜[快速上手](#快速上手)｜[粒子系統](#粒子系統)｜[烘焙流體](#烘焙流體)｜[剛體](#剛體碎塊)｜[軟體](#軟體布料與變形)｜[骨骼](#骨骼布料軟體角色ssdr--bat)｜[放進 Unity](#放進-unity)｜[輸出內容](#輸出內容)｜[目前限制](#目前限制)
+**目錄**：[安裝](#安裝)｜[快速上手](#快速上手)｜[烘焙流體](#烘焙流體)｜[剛體](#剛體碎塊)｜[軟體](#軟體布料與變形)｜[骨骼](#骨骼布料軟體角色ssdr--bat)｜[放進 Unity](#放進-unity)｜[輸出內容](#輸出內容)｜[目前限制](#目前限制)
 
 ## 安裝
 
-- **Blender 4.2 以上**（在 4.3.2 測試）：`Edit > Preferences > Get Extensions > 右上角 ∨ > Install from Disk`，選從 [Releases](../../releases/latest) 下載的 `AdvancedVAT-Blender-0.11.1.zip`。面板在 3D 視窗側欄（N）的 **Advanced VAT**。
-- **Unity URP**（在 2022.3.38、6000.0.42 與 6000.6.3 測試）：把 `unity/AdvancedVAT` 資料夾複製到專案的 `Assets`（Releases 也有打包好的 `AdvancedVAT-Unity-0.11.1.zip`，解壓縮後放進去即可）。
+- **Blender 4.2 以上**（在 4.3.2 測試）：`Edit > Preferences > Get Extensions > 右上角 ∨ > Install from Disk`，選從 [Releases](../../releases/latest) 下載的 `AdvancedVAT-Blender-0.12.0.zip`。面板在 3D 視窗側欄（N）的 **Advanced VAT**。
+- **Unity URP**（在 2022.3.38、6000.0.42 與 6000.6.3 測試）：把 `unity/AdvancedVAT` 資料夾複製到專案的 `Assets`（Releases 也有打包好的 `AdvancedVAT-Unity-0.12.0.zip`，解壓縮後放進去即可）。
 
 ## 快速上手
 
-1. Blender：側欄 **Advanced VAT > Add Particle System > Fountain**，調整到喜歡的樣子。
-2. Render 模組的 **Render As** 選 **Liquid Surface**，再按 **Set Up Fluid VAT**。
-3. 設定輸出資料夾，按 **Bake VAT**。
+1. Blender：選取要輸出的物件，例如已經 Bake 並開啟 Mesh 的 Mantaflow Domain，或任何 Geometry Nodes 液體。
+2. 側欄 **Advanced VAT > VAT Encoding** 選擇模式，並設定影格範圍。
+3. 在 **VAT Output** 設定輸出資料夾，按 **Bake VAT**。
 4. Unity：把輸出的資料夾拖進 `Assets`，對 `*_avat.json` 按右鍵 > **Advanced VAT > Rebuild Material and Prefab**。
 5. 把產生的 prefab 拖進場景。想要透明水面就再按 **Create Water Material and Prefab**。
-
-## 粒子系統
-
-類似 Unity Particle System 的模組式粒子，核心是 Geometry Nodes 模擬區。
-
-<img src="docs/particles.gif" width="800" alt="新增噴泉粒子並包成液體">
-
-1. **Particle System > Add Particle System**，選 Fountain（噴泉）、Burst（爆發）或 Drift（飄散）。
-2. 調整下面的模組，按 **Restart** 從頭播放。模擬必須從第一幀依序算，改了設定要重播才會完整套用。
-3. 想自由拖時間軸就按 **Cache**。快取存在時改設定不會有反應，先按垃圾桶清掉。
-
-| 模組 | 內容 |
-|---|---|
-| Main | 時長、循環、壽命／速度／大小的隨機範圍、Gravity（1 = 9.81 m/s²）、Drag 阻力、Force 固定外力、上限、World／Local 空間 |
-| Emission | 每秒數量 Rate，以及 Burst（時間、次數、間隔） |
-| Shape | Cone、Sphere、Hemisphere、Box、Mesh Surface（從另一個物件的表面平均噴出） |
-| Size／Speed／Color over Lifetime | 曲線與色帶，橫軸是生命的 0 到 1 |
-| Noise | 捲曲亂流。Strength 是加速度，配合一點 Drag 比較好控制 |
-| Collision | 把障礙物放進一個 Collection 再指定。反彈、摩擦、碰到就消失 |
-| Dissolve | 讓水破洞、斷成水滴再消失，見下方[溶解](#溶解) |
-| Render | Points（快速預覽）、Mesh（每顆一個物件）、Liquid Surface（包成一整塊液體） |
-
-亂流與碰撞：
-
-<img src="docs/forces.gif" width="800" alt="粒子碰撞與亂流">
-
-- 所有數值都能打關鍵影格；曲線和色帶不行。
-- **噴發形狀預覽**：選取粒子物件時，視窗會用水藍色線條畫出噴發形狀。可在 Shape 模組的 **Show Shape** 關閉。線條只供查看，不能拖曳。
-- **顏色與 Alpha**：外掛會自動加上讀取粒子顏色的材質，要切到 Material Preview 或 Rendered 才看得到，Solid 模式不顯示。已經有自己材質的物件不會被更換；舊檔案沒有材質時，按 **Add Color Material**。Mesh 模式沿用該物件自己的材質。
-- 用 Cycles 渲染很多重疊的透明粒子時若出現黑斑，把 **Transparent Bounces** 調高（預設 8）。
-- 粒子帶有 `particle_color`、`size`、`age`、`lifetime`、`velocity` 屬性，材質可用 Attribute 節點讀取（Mesh 模式選 Instancer）。包成 Liquid Surface 後只保留 `particle_color`。舊名稱 `color` 仍保留在粒子上，但 Cycles 會讀成黑色。
-- 複製粒子物件時曲線會共用，按 **Make Curves Unique** 分開。
-
-### Shape 的弧度設定
-
-<img src="docs/shape.gif" width="800" alt="切換 Shape 的弧度與模式">
-
-Cone、Sphere、Hemisphere 有這些設定，名稱和作用比照 Unity：
-
-| 參數 | 作用 |
-|---|---|
-| Radius Thickness | 0 只從外緣噴出，1 從整個範圍噴出。0.8.0 以前叫 Volume，舊檔案會自動改名 |
-| Arc | 噴出範圍的角度，360 是整圈。從本地 X 軸開始逆時針計算 |
-| Mode | **Random** 隨機；**Loop** 沿著弧繞圈；**Ping-Pong** 來回移動；**Burst Spread** 把同一格出生的粒子平均分開，適合搭配 Burst |
-| Speed | Loop 和 Ping-Pong 才會出現。1 是每秒走完一次弧，負數反向 |
-| Spread | 只在固定間隔噴出。0 不限制，0.25 是每隔四分之一段弧 |
-
-### 拉條的安全範圍
-
-拖曳只能在安全範圍內移動；要更大或更小，**雙擊欄位直接打字**，不受限制。打字超出範圍後，拉條會暫時延伸到該數值附近。
-
-| 參數 | 可拖曳範圍 | 超出時的影響 |
-|---|---|---|
-| **Voxel Size** | 0.03 到 1 | **最危險**。減半約 4 倍面數、8 倍運算。預設噴泉 0.01 約 57 萬面，0.005 以下會卡死 |
-| **Size Min／Max**、**Surface Radius** | 0.01 到 0.3、0.5 到 3 | 相對 Voxel 越大越慢，會和 Voxel Size 相乘 |
-| Rate、Burst Count、Max Particles | 到 2000、10000、20000 | 粒子越多越慢；Max Particles 是總量的保險 |
-| Lifetime | 到 10 秒 | 活得越久，同時存在的粒子越多 |
-| Noise Octaves | 到 4 | 變慢，但不至於卡死 |
-| Smooth Iterations | 到 20 | 幾乎不影響速度 |
-| Curvature Smooth、Curvature Size | 到 1、0.1 到 2 | 開啟後每幀多花約 3 到 5 倍時間，網格越細差越多；預設 0，不花時間 |
-
-其他參數（重力、阻力、速度、形狀等）不太影響效能，範圍只是方便拖曳。打字輸入很小的 Voxel 前請先存檔，並一次減一點。
-
-**參數會相乘**：預設噴泉單獨拉一個參數到底，通常仍在 1 秒內；但把數量、壽命、大小、Surface Radius 都拉到最大，同時 Voxel 拉到最小，負擔會非常大，這時由下面的攔截保護。
-
-### 溶解
-
-| Blender 調整 Strength（先 Drops，後 Holes） | Unity 播放 |
-|---|---|
-| <img src="docs/dissolve.gif" alt="Blender 溶解"> | <img src="docs/unity_dissolve.gif" alt="Unity 播放溶解"> |
-
-在粒子包成液體**之前**，用 3D Voronoi 圖案縮小粒子。水會真的斷開，斷口再由融合與平滑收圓。
-
-```
-遮罩     = smoothstep(Edge - Softness, Edge + Softness, saturate(Voronoi + Strength))
-粒子大小 = 原本大小 × 遮罩
-```
-
-| 參數 | 作用 |
-|---|---|
-| **Strength** | **1 完全不溶解，-1 完全消失**。打關鍵影格從 1 到 -1 就是一次完整的溶解 |
-| By Age | 讓粒子隨年齡溶解。Strength 設 1、By Age 設 1 時，水離開噴口越久越破碎 |
-| Pattern | **Drops** 縮成一塊塊再消失；**Holes** 開出圓洞，剩下網狀再撕裂 |
-| Follow | **Water** 圖案跟著水流動；**Fixed** 圖案固定在空間中，水從中穿過 |
-| Pattern Size | 圖案的大小，單位是公尺。水比較小時要跟著調小，否則會整塊一起消失 |
-| Distortion | 打亂圖案，避免看出規則的格子 |
-| Edge / Softness | 溶解的門檻與柔和度。Softness 0 是硬邊，粒子直接消失；越大越是逐漸變細 |
-
-- 調整這些參數不需要重新模擬。烘焙時會把溶解一起存進 VAT，Unity 不需要額外設定，但之後無法在 Unity 調整。
-- 柔邊是「逐漸變細」，不是半透明。最小的破洞約等於粒子大小，想要更細就用更小、更多的粒子。
-- 粒子速度差異大或亂流很強時，跟著水的圖案會逐漸散開；想要整齊的大塊就調大 Pattern Size。
-- 只適用這套粒子系統，不適用 Mantaflow。
-
-### 液體平滑
-
-左邊關閉 Curvature Smooth，右邊開啟：
-
-<img src="docs/smoothing.gif" width="800" alt="Curvature Smooth 開關比較">
-
-平滑分成兩段，各自獨立：
-
-| 參數 | 作用 |
-|---|---|
-| **Smooth Iterations** | 平均整個表面，和 0.6.3 以前相同。越高越平滑，也越細瘦 |
-| **Curvature Smooth** | 只處理尖端。0 是關閉（預設），1 最強。很吃效能，建議調整時關閉，烘焙前再開 |
-| **Curvature Size** | 多薄才算尖端，單位是 Voxel，預設 0.4。調高會收得更乾淨，但斷開的細長水柱也會跟著縮短；調低則保留較多水柱 |
-
-水柱斷開時會留下細針。Curvature Smooth 會量每一點的厚度，太薄的地方就縮回水面，過渡範圍也跟著平滑，其他地方不動。兩端都連著水的細柱收不回去，所以不會被弄斷。整塊都很薄的小碎片會變成等量的圓水滴；整片都很薄的大塊水絲則保留原樣，以免整片消失。面數和點的連接完全不變。
-
-### 播放控制面板
-
-<img src="docs/playback.gif" width="800" alt="播放控制面板">
-
-選取粒子物件時，3D 視窗右下角會出現和 Unity 相似的浮動面板。拖曳標題列可以移動，按三角形可以收合，側欄的 **Playback Panel** 可以整個關閉。
-
-| 項目 | 作用 |
-|---|---|
-| Play / Pause、Restart、Stop | 播放或暫停、從頭播放、停止並回到第一格 |
-| Playback Speed | 預覽速度，不影響模擬結果、算圖或 VAT。在文字或數字格上左右拖曳，或點一下數字格打字輸入 |
-| Playback Time | 從第一格算起的秒數，操作方式同上，往回拖直接取用算好的影格，往後拖會補算還沒算過的部分 |
-| Particles、Speed Range | 目前的粒子數與速度範圍（Mesh 模式不顯示速度） |
-| Resimulate | 改變會影響模擬的設定後，自動從第一格重算到目前這一格 |
-| Show Bounds | 用黃色線框標出粒子的範圍 |
-| Show Only Selected | 在視窗中隱藏其他粒子物件，不影響算圖 |
-
-- 播放範圍就是時間軸的 Start 到 End，播到最後會從頭循環。時間是整個場景共用的，所以所有粒子物件會一起播放。
-- 重算時中途只算粒子，液體表面只在最後一格計算。重算較久時，會等你停下拖曳再開始，過程中標題顯示 Resimulating...。
-- 已經設關鍵影格的數值，要修改關鍵影格才會觸發重算。
-
-### 負擔預估與攔截
-
-<img src="docs/guard.gif" width="800" alt="負擔過高時自動改用點顯示">
-
-面板上方的 **Liquid Cost** 會在計算之前估出液體最滿時的負擔，Points 模式下也看得到。
-
-| 等級 | 估計面數 | 每幀大約 |
-|---|---|---|
-| Light 輕 | 30 萬以下 | 0.5 秒內 |
-| Medium 中 | 100 萬以下 | 1.6 秒內 |
-| Heavy 重 | 300 萬以下 | 5 秒內 |
-| Dangerous 危險 | 超過 300 萬 | 5 秒以上，可能卡死或用光記憶體 |
-
-- **危險時不會計算液體**，先改用點顯示，數值不會被更改。烘焙也會先擋下並說明原因。
-- 確定要算就按 **Compute Anyway**（請先存檔）。這只同意目前的負擔，之後調得更重會再次攔截。按 **Protect Again** 可收回。
-- 上表是有開 Curvature Smooth 的時間；預設關閉時約為五分之一。
-- 估算以粒子不重疊為準，擠在一起的液體實際會輕很多。秒數和記憶體來自開發時的電腦，僅供參考，也不含畫面繪製的時間。
-- 只保護這套粒子系統的 Liquid Surface。Mesh 模式、Mantaflow 不在保護範圍。
-
-**烘成 VAT**：Render As 選 Liquid Surface 或 Mesh，按 **Set Up Fluid VAT**，設定輸出資料夾後按 **Bake VAT**。
-
-限制：沒有拖尾、子發射器與粒子互撞。碰撞只檢查粒子自己的移動路徑，快速移動的障礙物可能穿過粒子。碰撞物件不要放進粒子物件自己。粒子物件請保持縮放為 1。
 
 ## 烘焙流體
 
@@ -185,11 +34,13 @@ Cone、Sphere、Hemisphere 有這些設定，名稱和作用比照 Unity：
 |---|---|
 | <img src="docs/fluid.gif" alt="Blender 烘焙（橘色是 VAT 預覽）"> | <img src="docs/unity_fluid.gif" alt="Unity 播放"> |
 
-1. 選取粒子物件（Render As 設為 Liquid Surface），Mode 選 **Fluid**；按 **Set Up Fluid VAT** 會自動設好。
+1. 選取流體物件，Mode 選 **Fluid**。可以是：
+   - **Mantaflow 液體**的 Domain，需開啟 Mesh 並先 Bake。
+   - **Geometry Nodes** 或任何每幀拓撲會變的物件，包含實例。
 2. 按 **Analyze Triangles**，按鈕下方會列出最高三角面數、出現在哪一幀、平均值和查找貼圖的大小。改過參數後要重新分析。太高就勾 **Limit Triangles**，超標的幀會自動減面。
 3. 設定輸出資料夾，按 **Bake VAT**（Esc 可取消）。
 
-也可以直接選 Mantaflow 液體的 Domain（需開啟 Mesh 並先 Bake），或任何每幀拓撲會變的物件，例如 Geometry Nodes。
+只有點、沒有面的物件無法烘焙，會提示先轉成網格。
 
 ## 剛體：碎塊
 
@@ -314,7 +165,7 @@ Mode 選 **Bone**。和 Soft 一樣適合點數固定的變形動畫，但貼圖
 ## 測試
 
 ```
-blender -b --factory-startup -P tests/test_bake.py -- <輸出資料夾> [particles|mantaflow|rigid|soft|bones|armature|errors|emission|shapes|motion|collision|emitter_vat|emitter_speed|sliders|guard|dissolve|old_file ...]
+blender -b --factory-startup -P tests/test_bake.py -- <輸出資料夾> [particles|instances|points|mantaflow|rigid|soft|bones|armature|errors ...]
 ```
 
 `tests/unity/Editor/AvatTest.cs` 會在 Unity 用 GPU 解碼，並與 Blender 原始模擬逐頂點比對，用法寫在檔案開頭。
